@@ -26,6 +26,15 @@ export function revealScaleCap(style: unknown): number {
   return Math.max(zoom.maxScale ?? 1.2, 1);
 }
 
+/**
+ * The footage scale for a frame: the zoom path's scale, or the beat's scale
+ * clamped to revealScaleCap, whichever is larger. The clamp is what keeps a beat
+ * from upscaling past the staged frame, so it lives here where a test can pin it.
+ */
+export function footageScale(zoomScale: number, beatScale: number, style: unknown): number {
+  return Math.max(zoomScale, Math.min(beatScale, revealScaleCap(style)));
+}
+
 export function revealAt(
   segments: Segment[] | undefined,
   time: number,

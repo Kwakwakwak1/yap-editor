@@ -3,7 +3,7 @@ import {describe, expect, it} from "vitest";
 import {withDefaults} from "../style/defaults";
 import type {RevealSpec} from "../style/types";
 import type {Segment} from "../types";
-import {revealAt, revealScaleCap} from "./reveal";
+import {footageScale, revealAt, revealScaleCap} from "./reveal";
 
 const segments: Segment[] = [
   {offset: 0, duration: 3, beat: "hook", kind: "structural"},
@@ -84,5 +84,23 @@ describe("revealScaleCap", () => {
 
   it("is 1.2 without a zoom block", () => {
     expect(revealScaleCap({} as never)).toBe(1.2);
+  });
+});
+
+describe("footageScale", () => {
+  it("caps a beat at 1.2 when the style has no zoom block", () => {
+    expect(footageScale(1, 1.5, {})).toBe(1.2);
+  });
+
+  it("caps a beat at zoom.maxScale when the style has a zoom block", () => {
+    expect(footageScale(1, 1.2, {zoom: {maxScale: 1.15}})).toBe(1.15);
+  });
+
+  it("keeps the zoom scale when it is above the beat", () => {
+    expect(footageScale(1.1, 1.05, {})).toBe(1.1);
+  });
+
+  it("falls back to the zoom scale when the beat is 1", () => {
+    expect(footageScale(1.08, 1, {})).toBe(1.08);
   });
 });

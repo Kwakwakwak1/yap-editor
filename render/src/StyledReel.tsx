@@ -16,7 +16,7 @@ import {LogoBug} from "./layers/LogoBug";
 import {LowerThird} from "./layers/LowerThird";
 import {Scrim} from "./layers/Scrim";
 import {StepLabels} from "./layers/StepLabels";
-import {revealAt, revealScaleCap} from "./layers/reveal";
+import {footageScale, revealAt} from "./layers/reveal";
 import {originFor, scaleAt} from "./layers/zoom";
 import {transitionAt, transitionStyle} from "./transitions/presets";
 import {withDefaults} from "./style/defaults";
@@ -70,10 +70,7 @@ export const StyledReel: React.FC<StyledReelProps> = (props) => {
         width={width}
         height={height}
         fit={fit}
-        scale={Math.max(
-          scaleAt(style, props.segments, frame / fps),
-          Math.min(beat.scale, revealScaleCap(style)),
-        )}
+        scale={footageScale(scaleAt(style, props.segments, frame / fps), beat.scale, style)}
         origin={originFor(style)}
         transition={transitionStyle(
           transitionAt(style.transitions, props.segments, frame / fps),

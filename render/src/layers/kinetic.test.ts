@@ -71,7 +71,7 @@ describe("keyFontSize", () => {
     const size = keyFontSize(74, 1.9, "brass-coloured", 900);
     expect(size).toBeLessThan(140);
     expect(size).toBeGreaterThanOrEqual(74);
-    expect(size * 0.62 * "brass-coloured".length).toBeLessThanOrEqual(900 + 1e-6);
+    expect(size * 0.66 * "brass-coloured".length).toBeLessThanOrEqual(900 + 1e-6);
   });
 
   it("never goes below base, even when the box is far too narrow", () => {

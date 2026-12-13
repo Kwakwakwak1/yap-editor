@@ -102,7 +102,7 @@ export function keyFontSize(
   keyScale: number,
   word: string,
   maxWidth: number,
-  charWidthEm = 0.62,
+  charWidthEm = 0.66,
 ): number {
   const fit = maxWidth / (Math.max(word.length, 1) * charWidthEm);
   return Math.max(base, Math.min(base * keyScale, fit));
