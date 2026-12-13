@@ -10,7 +10,7 @@ import {
 } from "../style/css";
 import type {CaptionStyle} from "../style/types";
 import type {Caption} from "../types";
-import {keyWordIndex, wordState, wordsFor} from "./kinetic";
+import {keyFontSize, keyWordIndex, wordState, wordsFor} from "./kinetic";
 
 /**
  * Kinetic captions: each word of the active cue appears as it is spoken and
@@ -28,7 +28,7 @@ export const KineticCaptions: React.FC<{captions: Caption[]; style: CaptionStyle
   style,
 }) => {
   const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
+  const {fps, width} = useVideoConfig();
   const time = frame / fps;
 
   const active = captions.find((cue) => time >= cue.from && time <= cue.to);
@@ -50,6 +50,7 @@ export const KineticCaptions: React.FC<{captions: Caption[]; style: CaptionStyle
   const keyIndex = keyWordIndex(words.map((w) => w.word));
   const lineBox = captionLineBoxStyle(style);
   const size = style.size?.portrait ?? 58;
+  const maxKeyWidth = width - 2 * (style.anchor?.insetX ?? 54);
 
   // Non-key words are grouped into runs so the key word can break the line
   // as a block of its own, with the words before and after it on either side.
@@ -84,13 +85,15 @@ export const KineticCaptions: React.FC<{captions: Caption[]; style: CaptionStyle
         fps,
         config: springConfig,
       });
+      const keySize = keyFontSize(size, keyScale, text, maxKeyWidth);
       const keyStyle: CSSProperties = {
         ...base,
         display: "block",
         marginRight: 0,
         color: keyColor,
-        fontSize: size * keyScale,
-        letterSpacing: `${(style.tracking ?? 0) * size * keyScale}px`,
+        whiteSpace: "nowrap",
+        fontSize: keySize,
+        letterSpacing: `${(style.tracking ?? 0) * keySize}px`,
         opacity: enter.opacity,
         // 0.6 -> 1, overshoot allowed: the pop is the point of the key word.
         transform: `scale(${0.6 + 0.4 * pop})`,

@@ -91,3 +91,19 @@ export function wordsFor(caption: Caption) {
   }
   return estimatedWords(caption);
 }
+
+/**
+ * Font size for the key word: `base * keyScale`, capped so the whole word fits
+ * `maxWidth` on one line (estimated at `charWidthEm` em per character), and
+ * never smaller than `base`.
+ */
+export function keyFontSize(
+  base: number,
+  keyScale: number,
+  word: string,
+  maxWidth: number,
+  charWidthEm = 0.62,
+): number {
+  const fit = maxWidth / (Math.max(word.length, 1) * charWidthEm);
+  return Math.max(base, Math.min(base * keyScale, fit));
+}

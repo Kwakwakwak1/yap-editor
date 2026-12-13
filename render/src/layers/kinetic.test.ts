@@ -1,7 +1,7 @@
 import {describe, expect, it} from "vitest";
 
 import {withDefaults} from "../style/defaults";
-import {keyWordIndex, STOP_WORDS, wordState} from "./kinetic";
+import {keyFontSize, keyWordIndex, STOP_WORDS, wordState} from "./kinetic";
 
 describe("keyWordIndex", () => {
   it("picks the longest content word, judged without punctuation", () => {
@@ -59,5 +59,22 @@ describe("withDefaults and kinetic captions", () => {
     const style = withDefaults({captions: {mode: "kinetic", kinetic}});
     expect(style.captions?.mode).toBe("kinetic");
     expect(style.captions?.kinetic).toEqual(kinetic);
+  });
+});
+
+describe("keyFontSize", () => {
+  it("keeps base * keyScale when the word fits", () => {
+    expect(keyFontSize(74, 1.9, "Eight", 900)).toBeCloseTo(140.6);
+  });
+
+  it("shrinks a long word so it fits one line, but not below base", () => {
+    const size = keyFontSize(74, 1.9, "brass-coloured", 900);
+    expect(size).toBeLessThan(140);
+    expect(size).toBeGreaterThanOrEqual(74);
+    expect(size * 0.62 * "brass-coloured".length).toBeLessThanOrEqual(900);
+  });
+
+  it("never goes below base, even when the box is far too narrow", () => {
+    expect(keyFontSize(74, 1.9, "brass-coloured", 100)).toBe(74);
   });
 });
