@@ -111,7 +111,9 @@
           "transitions",
           "music",
           "broll",
-          "furniture"
+          "furniture",
+          "kinetic",
+          "reveal"
         ]
       }
     },
@@ -196,6 +198,7 @@
             "word-highlight",
             "line-pop",
             "static",
+            "kinetic",
             "off"
           ]
         },
@@ -425,6 +428,34 @@
               "$ref": "#/$defs/enterExit"
             }
           }
+        },
+        "kinetic": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Per-word reveal with one key word split out in the accent (Kris, 2026-11-18: punch word ~2x, own entrance on a downbeat). Only read when mode is kinetic.",
+          "properties": {
+            "keyScale": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 3,
+              "default": 1.9
+            },
+            "keyColor": {
+              "$ref": "#/$defs/colorRef"
+            },
+            "wordEnterMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000,
+              "default": 140
+            },
+            "keyEnterMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1500,
+              "default": 260
+            }
+          }
         }
       }
     },
@@ -555,6 +586,46 @@
           "maximum": 10,
           "default": 0,
           "description": "Read by verify_reel's expected-duration check."
+        }
+      }
+    },
+    "reveal": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Fires at the start of every segment flagged reveal in the cut plan.",
+      "properties": {
+        "preset": {
+          "enum": [
+            "none",
+            "flash",
+            "zoom",
+            "flash-zoom"
+          ],
+          "default": "none"
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000,
+          "default": 180
+        },
+        "zoomFrom": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1.5,
+          "default": 1.2
+        },
+        "zoomMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000,
+          "default": 400
+        },
+        "flashOpacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.8
         }
       }
     },

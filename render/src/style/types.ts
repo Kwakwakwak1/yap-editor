@@ -11,7 +11,7 @@
  * each field.
  */
 
-export type CaptionMode = "word-highlight" | "line-pop" | "static" | "off";
+export type CaptionMode = "word-highlight" | "line-pop" | "static" | "kinetic" | "off";
 export type TextCase = "upper" | "lower" | "sentence" | "as-written";
 export type AnimationPreset = "none" | "pop" | "rise" | "fade" | "blur-in" | "typewriter";
 
@@ -68,6 +68,22 @@ export interface CaptionStyle {
     enter?: EnterExit;
     exit?: EnterExit;
   };
+  /** Only read when mode is kinetic. */
+  kinetic?: {
+    keyScale?: number;
+    keyColor?: string;
+    wordEnterMs?: number;
+    keyEnterMs?: number;
+  };
+}
+
+/** Fires at the start of every segment flagged `reveal` in the cut plan. */
+export interface RevealSpec {
+  preset?: "none" | "flash" | "zoom" | "flash-zoom";
+  durationMs?: number;
+  zoomFrom?: number;
+  zoomMs?: number;
+  flashOpacity?: number;
 }
 
 export interface ScrimEdge {
@@ -146,6 +162,7 @@ export interface ResolvedStyle {
   };
   transitions?: import("../transitions/presets").TransitionsSpec;
   zoom?: import("../layers/zoom").ZoomSpec;
+  reveal?: RevealSpec;
   render?: {
     canvas?: "portrait" | "landscape";
     width?: number;

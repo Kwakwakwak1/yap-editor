@@ -1,0 +1,50 @@
+import type {RevealSpec} from "../style/types";
+import type {Segment} from "../types";
+
+/**
+ * The reveal beat at a moment: a white flash and a zoom punch that fire at the
+ * start of every segment the cut plan flagged `reveal`.
+ *
+ * Returns the identity -- no flash, scale 1 -- whenever nothing is firing, so a
+ * style without a reveal block renders exactly as it did before.
+ */
+
+const IDENTITY = {flash: 0, scale: 1};
+
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+export function revealAt(
+  segments: Segment[] | undefined,
+  time: number,
+  spec?: RevealSpec,
+): {flash: number; scale: number} {
+  const preset = spec?.preset ?? "none";
+  if (!spec || preset === "none" || !segments) return IDENTITY;
+
+  const durationMs = spec.durationMs ?? 180;
+  const zoomMs = spec.zoomMs ?? 400;
+  const zoomFrom = spec.zoomFrom ?? 1.2;
+  const flashOpacity = spec.flashOpacity ?? 0.8;
+  const windowSeconds = Math.max(durationMs, zoomMs) / 1000;
+
+  const segment = segments.find(
+    (s) => s.reveal === true && s.offset <= time && time < s.offset + windowSeconds,
+  );
+  if (!segment) return IDENTITY;
+
+  const elapsedMs = (time - segment.offset) * 1000;
+
+  let flash = 0;
+  if ((preset === "flash" || preset === "flash-zoom") && elapsedMs < durationMs) {
+    flash = flashOpacity * (1 - elapsedMs / durationMs);
+  }
+
+  let scale = 1;
+  if ((preset === "zoom" || preset === "flash-zoom") && elapsedMs < zoomMs) {
+    scale = zoomFrom + (1 - zoomFrom) * easeOutCubic(elapsedMs / zoomMs);
+  }
+
+  return {flash, scale};
+}

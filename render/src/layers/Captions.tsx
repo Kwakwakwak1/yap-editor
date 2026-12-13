@@ -9,38 +9,8 @@ import {
 } from "../style/css";
 import type {CaptionStyle} from "../style/types";
 import type {Caption} from "../types";
-
-/**
- * Split a cue into words with ESTIMATED start times.
- *
- * Fallback only. assemble.py writes measured per-word timings into
- * `caption.words`; this exists for props staged before that field, and for
- * hand-written props.
- *
- * Measured against the real sample, the estimate is wrong by up to 373ms --
- * 11.2 frames at 30fps -- so it is genuinely a last resort, not a peer.
- * Character length is not a proxy for spoken duration: "why" is short and drawn
- * out, "every" is long and fast.
- */
-function estimatedWords(caption: Caption) {
-  const words = caption.text.split(/\s+/).filter(Boolean);
-  const span = Math.max(caption.to - caption.from, 0.001);
-  const totalWeight = words.reduce((sum, w) => sum + w.length + 1, 0);
-  let elapsed = 0;
-  return words.map((word) => {
-    const share = ((word.length + 1) / totalWeight) * span;
-    const start = caption.from + elapsed;
-    elapsed += share;
-    return {word, start, end: caption.from + elapsed};
-  });
-}
-
-function wordsFor(caption: Caption) {
-  if (caption.words && caption.words.length > 0) {
-    return caption.words.map((w) => ({word: w.text, start: w.from, end: w.to}));
-  }
-  return estimatedWords(caption);
-}
+import {KineticCaptions} from "./KineticCaptions";
+import {wordsFor} from "./kinetic";
 
 export const Captions: React.FC<{captions: Caption[]; style: CaptionStyle}> = ({
   captions,
@@ -51,6 +21,7 @@ export const Captions: React.FC<{captions: Caption[]; style: CaptionStyle}> = ({
   const time = frame / fps;
 
   if (style.mode === "off") return null;
+  if (style.mode === "kinetic") return <KineticCaptions captions={captions} style={style} />;
 
   const active = captions.find((cue) => time >= cue.from && time <= cue.to);
   if (!active) return null;
