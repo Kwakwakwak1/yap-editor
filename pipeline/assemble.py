@@ -222,8 +222,9 @@ def render_segments(resolved_segments: Sequence[Dict[str, Any]]) -> List[Dict[st
     The editorial `reason` is deliberately excluded. It exists for the human at
     the approval gate, it is long free text, and the renderer has no use for it.
     """
-    return [
-        {
+    out: List[Dict[str, Any]] = []
+    for segment in resolved_segments:
+        item: Dict[str, Any] = {
             "offset": round(float(segment.get("offset", 0.0)), 3),
             "duration": round(float(segment.get("duration", 0.0)), 3),
             "beat": str(segment.get("beat", "")),
@@ -231,8 +232,74 @@ def render_segments(resolved_segments: Sequence[Dict[str, Any]]) -> List[Dict[st
             # a segment without an explicit kind reads the same in both places.
             "kind": str(segment.get("kind", "mechanical")),
         }
-        for segment in resolved_segments
-    ]
+        # Only when set: absent keeps props byte-identical for existing cuts.
+        if segment.get("reveal"):
+            item["reveal"] = True
+        out.append(item)
+    return out
+
+
+def line_words(
+    text: str, offset: float, duration: float, step: float = 0.22, lead: float = 0.1,
+) -> List[Dict[str, Any]]:
+    """Word timings for a line typed on screen over one segment.
+
+    Words land `step` apart after `lead`; if they would not fit before the
+    segment's end (minus 0.05) the step shrinks so they do.
+    """
+    tokens = text.split()
+    if not tokens:
+        return []
+    count = len(tokens)
+    end = offset + duration - 0.05
+    if lead + count * step > duration - 0.05:
+        step = (duration - 0.05 - lead) / count
+    starts = [offset + lead + index * step for index in range(count)]
+    words: List[Dict[str, Any]] = []
+    for index, token in enumerate(tokens):
+        start = starts[index]
+        stop = starts[index + 1] if index + 1 < count else max(end, start + 0.05)
+        words.append({"from": round(start, 3), "to": round(stop, 3), "text": token})
+    return words
+
+
+def size_from_probe(probe: Dict[str, Any]) -> Tuple[int, int]:
+    """Display (width, height) of the first video stream, rotation applied."""
+    for stream in probe.get("streams", []):
+        if stream.get("codec_type") != "video":
+            continue
+        width, height = int(stream["width"]), int(stream["height"])
+        rotation = 0
+        for side_data in stream.get("side_data_list", []) or []:
+            if "rotation" in side_data:
+                rotation = int(side_data["rotation"])
+                break
+        if abs(rotation) % 180 == 90:
+            width, height = height, width
+        return width, height
+    raise ValueError("probe contains no video stream")
+
+
+def display_size(path: Path) -> Tuple[int, int]:
+    return size_from_probe(ffprobe_json(
+        path, "stream=codec_type,width,height:stream_side_data=rotation"))
+
+
+def segment_scale_filter(width: int, target: Optional[Tuple[int, int]]) -> str:
+    if target is None:
+        return f"scale={width}:-2"
+    w, h = target
+    return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+
+
+def normalised_target(
+    width: int, sizes: Dict[str, Tuple[int, int]], first_take: str,
+) -> Optional[Tuple[int, int]]:
+    """Common frame for a cut mixing portrait and landscape takes, else None."""
+    if len({h > w for w, h in sizes.values()}) <= 1:
+        return None
+    w0, h0 = sizes[first_take]
+    return width, int(round(width * h0 / w0 / 2) * 2)
 
 
 def caption_cue(words: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -310,6 +377,16 @@ def build_captions(
         loaded[str(take_id)] = corrected
 
     mapped = map_words_to_timeline(loaded, resolved_segments)
+
+    # A segment with `text` shows that line instead of what was said over it.
+    typed = [seg for seg in resolved_segments if str(seg.get("text") or "").strip()]
+    if typed:
+        for seg in typed:
+            offset = float(seg.get("offset", 0.0))
+            duration = float(seg.get("duration", 0.0))
+            mapped = [w for w in mapped if not offset <= w["from"] < offset + duration]
+            mapped.extend(line_words(str(seg["text"]), offset, duration))
+        mapped.sort(key=lambda w: w["from"])
 
     cues: List[Dict[str, Any]] = []
     current: List[Dict[str, Any]] = []
@@ -490,10 +567,12 @@ def main() -> int:
     try:
         take_durations: Dict[str, float] = {}
         take_audio: Dict[str, bool] = {}
+        take_sizes: Dict[str, Tuple[int, int]] = {}
         for take_id, take in takes.items():
             try:
                 take_durations[take_id] = media_duration(take["_path"])
                 take_audio[take_id] = has_audio(take["_path"])
+                take_sizes[take_id] = display_size(take["_path"])
             except (OSError, RuntimeError) as exc:
                 raise RuntimeError(f"could not probe take {take_id}: {exc}") from exc
 
@@ -507,6 +586,10 @@ def main() -> int:
         grade_filters = filter_string((plan.get("style") or {}).get("grade"))
         if grade_filters:
             print(f"Grading: {grade_filters}")
+
+        target = normalised_target(args.width, take_sizes, str(segments[0]["take"]))
+        if target is not None:
+            print(f"Normalising mixed orientation to {target[0]}x{target[1]}")
 
         print(f"Assembling {slug}: {len(segments)} segment(s), {fps} fps, width {args.width}")
         for index, segment in enumerate(segments, start=1):
@@ -537,7 +620,7 @@ def main() -> int:
                 # format verify.py checks is the one that lands.
                 "-vf", ",".join(
                     part for part in (
-                        f"scale={args.width}:-2",
+                        segment_scale_filter(args.width, target),
                         f"fps={fps}",
                         grade_filters,
                         "format=yuv420p",
