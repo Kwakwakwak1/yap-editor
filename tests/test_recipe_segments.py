@@ -18,6 +18,7 @@ from assemble import (  # noqa: E402
     build_captions,
     line_words,
     normalised_target,
+    takes_in_use,
     render_segments,
     segment_scale_filter,
     size_from_probe,
@@ -95,6 +96,44 @@ class BuildCaptionsLines(unittest.TestCase):
         blank = self.build([segment("A", 0.0, 2.0, 0.0, 0.0, text="")], {"A": a})
         self.assertEqual(plain, blank)
         self.assertEqual([w["text"] for w in plain[0]["words"]], ["alpha", "beta"])
+
+
+class TypedLineCues(unittest.TestCase):
+    def test_typed_line_is_its_own_cue(self):
+        a = [word("alpha", 0.0, 0.4), word("beta", 0.5, 0.9)]
+        segs = [
+            segment("A", 0.0, 2.0, 0.0, 0.0),
+            segment("A", 0.0, 2.0, 2.0, 0.0, text="show this"),
+            segment("A", 0.0, 2.0, 4.0, 0.0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "A.words.json"
+            path.write_text(json.dumps({"words": a}), encoding="utf-8")
+            cues, _, _ = build_captions({"takes": {"A": {"words": str(path)}}}, segs, 5, 2.4)
+        self.assertEqual(
+            [c["text"] for c in cues], ["alpha beta", "show this", "alpha beta"])
+
+
+class LineWordsTiny(unittest.TestCase):
+    def test_short_segment_keeps_times_increasing_after_lead(self):
+        words = line_words("a b c", 1.0, 0.1)
+        starts = [w["from"] for w in words]
+        self.assertEqual(starts, sorted(set(starts)))
+        self.assertGreaterEqual(starts[0], 1.1)
+
+
+class TakesInUse(unittest.TestCase):
+    def test_only_referenced_takes_are_judged(self):
+        sizes = {"A": (2160, 3840), "B": (3840, 2160)}
+        used = takes_in_use(sizes, [{"take": "A"}, {"take": "A"}])
+        self.assertEqual(used, {"A": (2160, 3840)})
+        self.assertIsNone(normalised_target(1080, used, "A"))
+
+    def test_used_mix_still_normalises(self):
+        sizes = {"A": (2160, 3840), "B": (3840, 2160), "C": (3840, 2160)}
+        used = takes_in_use(sizes, [{"take": "A"}, {"take": "B"}])
+        self.assertEqual(set(used), {"A", "B"})
+        self.assertEqual(normalised_target(1080, used, "A"), (1080, 1920))
 
 
 class ScaleFilter(unittest.TestCase):

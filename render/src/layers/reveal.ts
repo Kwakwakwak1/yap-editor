@@ -15,6 +15,17 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
 
+/**
+ * The most a reveal punch may scale the footage. The staged frame is sized for
+ * zoom.maxScale, so a reveal past it would upscale beyond what the existing zoom
+ * path allows; without a zoom block there is no staging headroom beyond 1.2.
+ */
+export function revealScaleCap(style: unknown): number {
+  const zoom = (style as {zoom?: {maxScale?: number}} | undefined)?.zoom;
+  if (!zoom) return 1.2;
+  return Math.max(zoom.maxScale ?? 1.2, 1);
+}
+
 export function revealAt(
   segments: Segment[] | undefined,
   time: number,

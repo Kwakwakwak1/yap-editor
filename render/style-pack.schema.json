@@ -611,6 +611,7 @@
         },
         "zoomFrom": {
           "type": "number",
+          "description": "Starting scale of the reveal zoom punch. Capped at zoom.maxScale (or 1.2 when the style has no zoom block) so the footage is never upscaled past what the zoom path allows.",
           "minimum": 1,
           "maximum": 1.5,
           "default": 1.2

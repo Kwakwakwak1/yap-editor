@@ -3,7 +3,7 @@ import {describe, expect, it} from "vitest";
 import {withDefaults} from "../style/defaults";
 import type {RevealSpec} from "../style/types";
 import type {Segment} from "../types";
-import {revealAt} from "./reveal";
+import {revealAt, revealScaleCap} from "./reveal";
 
 const segments: Segment[] = [
   {offset: 0, duration: 3, beat: "hook", kind: "structural"},
@@ -74,5 +74,15 @@ describe("revealAt", () => {
 describe("withDefaults and reveal", () => {
   it("keeps the top-level reveal block", () => {
     expect(withDefaults({reveal: flashZoom}).reveal).toEqual(flashZoom);
+  });
+});
+
+describe("revealScaleCap", () => {
+  it("is zoom.maxScale when the style has a zoom block", () => {
+    expect(revealScaleCap({zoom: {mode: "beat", maxScale: 1.15}} as never)).toBe(1.15);
+  });
+
+  it("is 1.2 without a zoom block", () => {
+    expect(revealScaleCap({} as never)).toBe(1.2);
   });
 });

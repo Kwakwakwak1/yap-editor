@@ -253,7 +253,9 @@ def line_words(
     count = len(tokens)
     end = offset + duration - 0.05
     if lead + count * step > duration - 0.05:
-        step = (duration - 0.05 - lead) / count
+        # A very short segment can leave no room at all; keep a floor so word
+        # times still increase and none lands before offset + lead.
+        step = max((duration - 0.05 - lead) / count, 0.01)
     starts = [offset + lead + index * step for index in range(count)]
     words: List[Dict[str, Any]] = []
     for index, token in enumerate(tokens):
@@ -300,6 +302,14 @@ def normalised_target(
         return None
     w0, h0 = sizes[first_take]
     return width, int(round(width * h0 / w0 / 2) * 2)
+
+
+def takes_in_use(
+    sizes: Dict[str, Tuple[int, int]], segments: Sequence[Dict[str, Any]],
+) -> Dict[str, Tuple[int, int]]:
+    """Sizes of the takes some segment references -- the ones orientation is judged on."""
+    used = {str(seg["take"]) for seg in segments}
+    return {take: size for take, size in sizes.items() if take in used}
 
 
 def caption_cue(words: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -380,12 +390,16 @@ def build_captions(
 
     # A segment with `text` shows that line instead of what was said over it.
     typed = [seg for seg in resolved_segments if str(seg.get("text") or "").strip()]
+    line_of: Dict[int, int] = {}
     if typed:
-        for seg in typed:
+        for seg_index, seg in enumerate(typed):
             offset = float(seg.get("offset", 0.0))
             duration = float(seg.get("duration", 0.0))
             mapped = [w for w in mapped if not offset <= w["from"] < offset + duration]
-            mapped.extend(line_words(str(seg["text"]), offset, duration))
+            line = line_words(str(seg["text"]), offset, duration)
+            for item in line:
+                line_of[id(item)] = seg_index
+            mapped.extend(line)
         mapped.sort(key=lambda w: w["from"])
 
     cues: List[Dict[str, Any]] = []
@@ -393,6 +407,13 @@ def build_captions(
     for word in mapped:
         if not word["text"]:
             continue
+        # A typed line is its own cue: never mixed with neighbouring speech or
+        # with another typed line.
+        crosses_line = bool(current) and (
+            line_of.get(id(current[-1])) != line_of.get(id(word)))
+        if current and crosses_line:
+            cues.append(_cue(current))
+            current = []
         would_exceed_words = len(current) >= max_words
         would_exceed_time = bool(current) and word["to"] - current[0]["from"] > max_seconds
         if current and (would_exceed_words or would_exceed_time):
@@ -573,7 +594,7 @@ def main() -> int:
                 take_durations[take_id] = media_duration(take["_path"])
                 take_audio[take_id] = has_audio(take["_path"])
                 take_sizes[take_id] = display_size(take["_path"])
-            except (OSError, RuntimeError) as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 raise RuntimeError(f"could not probe take {take_id}: {exc}") from exc
 
         pad = plan.get("pad", [0.06, 0.06])
@@ -587,7 +608,8 @@ def main() -> int:
         if grade_filters:
             print(f"Grading: {grade_filters}")
 
-        target = normalised_target(args.width, take_sizes, str(segments[0]["take"]))
+        target = normalised_target(
+            args.width, takes_in_use(take_sizes, segments), str(segments[0]["take"]))
         if target is not None:
             print(f"Normalising mixed orientation to {target[0]}x{target[1]}")
 
