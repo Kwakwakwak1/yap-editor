@@ -297,10 +297,15 @@ def segment_scale_filter(width: int, target: Optional[Tuple[int, int]]) -> str:
 def normalised_target(
     width: int, sizes: Dict[str, Tuple[int, int]], first_take: str,
 ) -> Optional[Tuple[int, int]]:
-    """Common frame for a cut mixing portrait and landscape takes, else None."""
-    if len({h > w for w, h in sizes.values()}) <= 1:
-        return None
+    """Common frame for a cut whose takes differ in aspect ratio, else None.
+
+    Orientation alone is not enough: two portrait clips of different ratios get
+    different heights from `scale=W:-2` and break the `-c copy` concat.
+    """
     w0, h0 = sizes[first_take]
+    r0 = w0 / h0
+    if all(abs(w / h - r0) / r0 <= 0.01 for w, h in sizes.values()):
+        return None
     return width, int(round(width * h0 / w0 / 2) * 2)
 
 

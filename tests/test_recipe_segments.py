@@ -152,6 +152,16 @@ class NormalisedTarget(unittest.TestCase):
         sizes = {"A": (2160, 3840), "B": (1080, 1920)}
         self.assertIsNone(normalised_target(1080, sizes, "A"))
 
+    def test_different_portrait_ratios_normalise(self):
+        # 1179x2556 (screen recording) vs 2160x3840 (camera): same orientation,
+        # different aspect, so scale=W:-2 would give different heights.
+        sizes = {"A": (2160, 3840), "B": (1179, 2556)}
+        self.assertEqual(normalised_target(1080, sizes, "A"), (1080, 1920))
+
+    def test_ratios_within_one_percent_are_the_same(self):
+        sizes = {"A": (1080, 1920), "B": (1082, 1920)}
+        self.assertIsNone(normalised_target(1080, sizes, "A"))
+
     def test_first_take_portrait(self):
         sizes = {"A": (2160, 3840), "B": (3840, 2160)}
         self.assertEqual(normalised_target(1080, sizes, "A"), (1080, 1920))
