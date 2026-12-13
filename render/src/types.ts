@@ -37,6 +37,9 @@ export type Segment = {
    * badges fall back to the beat name.
    */
   label?: string;
+  /** Set by the cut plan on the segment that lands the payoff; a style's
+   *  `reveal` block fires a flash and/or zoom punch at its start. */
+  reveal?: boolean;
 };
 
 export type LandscapeProps = {

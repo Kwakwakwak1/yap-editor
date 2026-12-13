@@ -16,6 +16,7 @@ import {LogoBug} from "./layers/LogoBug";
 import {LowerThird} from "./layers/LowerThird";
 import {Scrim} from "./layers/Scrim";
 import {StepLabels} from "./layers/StepLabels";
+import {footageScale, revealAt} from "./layers/reveal";
 import {originFor, scaleAt} from "./layers/zoom";
 import {transitionAt, transitionStyle} from "./transitions/presets";
 import {withDefaults} from "./style/defaults";
@@ -54,6 +55,9 @@ export const StyledReel: React.FC<StyledReelProps> = (props) => {
     : style.sourceFit?.[canvas];
 
   const furniture = style.furniture ?? {};
+  // The reveal beat rides on top of the zoom rather than replacing it: the
+  // larger of the two scales wins, so a reveal inside a punch never shrinks.
+  const beat = revealAt(props.segments, frame / fps, style.reveal);
 
   return (
     <AbsoluteFill style={{backgroundColor: "#000000"}}>
@@ -66,13 +70,19 @@ export const StyledReel: React.FC<StyledReelProps> = (props) => {
         width={width}
         height={height}
         fit={fit}
-        scale={scaleAt(style, props.segments, frame / fps)}
+        scale={footageScale(scaleAt(style, props.segments, frame / fps), beat.scale, style)}
         origin={originFor(style)}
         transition={transitionStyle(
           transitionAt(style.transitions, props.segments, frame / fps),
         )}
       />
       {props.audio ? <Audio src={staticFile(props.audio)} /> : null}
+
+      {/* The reveal flash covers the footage only: above it, below the scrims
+          and every piece of text, so the line being revealed stays readable. */}
+      {beat.flash > 0 ? (
+        <AbsoluteFill style={{backgroundColor: "#FFFFFF", opacity: beat.flash}} />
+      ) : null}
 
       {/* Scrims sit above the footage and below every piece of text, which is
           the only ordering that makes them do their job. */}
