@@ -504,7 +504,12 @@ def loudnorm_filter(
 #: assembly stops correcting it. Half of verify.py's +/-1.0, so a cut that
 #: passes here is not one measurement wobble away from failing there.
 LOUDNESS_TOLERANCE = 0.5
-LOUDNESS_PASSES = 3
+LOUDNESS_PASSES = 4
+#: How far under the true-peak target the limiter holds sample peaks. It
+#: limits at 4x the sample rate, which catches most inter-sample peaks; this
+#: margin covers the rest and the AAC encode. Measured on the ornaments
+#: wildcard cut: true peak -1.36 to -1.49 dBTP across passes.
+LIMITER_MARGIN_DB = 0.5
 
 
 def loudness_enforced(plan: Dict[str, Any]) -> bool:
@@ -518,34 +523,59 @@ def loudness_enforced(plan: Dict[str, Any]) -> bool:
     return bool(plan.get("recipe_render"))
 
 
+def limited_gain_command(source, out, gain_db: float, target_tp: float) -> List[str]:
+    """ffmpeg arguments: `source` raised by `gain_db`, peaks held under `target_tp`.
+
+    A constant gain, so the b-roll keeps its dynamics, and an oversampled
+    limiter, so lifting a cut whose peaks already sit near full scale does not
+    clip. loudnorm cannot do this for process b-roll: its true-peak ceiling
+    forces it out of linear mode, and its dynamic mode stays short of target --
+    the ornaments wildcard cut measured -16.57 LUFS, and one dynamic pass took
+    it to -16.64.
+    """
+    limit = 10 ** ((float(target_tp) - LIMITER_MARGIN_DB) / 20)
+    return [
+        "-y", "-hide_banner", "-loglevel", "error", "-i", str(source),
+        "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy",
+        "-af", (f"volume={float(gain_db):.2f}dB,aresample=192000,"
+                f"alimiter=limit={limit:.4f}:level=disabled,aresample=48000"),
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        "-movflags", "+faststart", str(out),
+    ]
+
+
 def enforce_loudness(cut, targets, measure, renormalize, keep,
                      tolerance: float = LOUDNESS_TOLERANCE,
                      passes: int = LOUDNESS_PASSES) -> float:
-    """Re-normalise `cut` until it measures within `tolerance` of target.
+    """Bring `cut` within `tolerance` of its loudness target. Returns the
+    final integrated loudness.
 
-    Each pass is one dynamic (single-pass) loudnorm of the cut as it now
-    stands, and is kept only if it lands closer to target than what it
-    replaces -- a pass that makes things worse is thrown away rather than
-    compounding. Bounded, so a file that will not converge costs a few seconds
-    and is then left for verify.py to judge. Returns the final integrated
-    loudness.
+    Every pass is made from the untouched cut, `renormalize(cut, gain_db)`,
+    so passes do not stack encode generations. The first asks for the whole
+    shortfall; a limited cut moves less than the gain asked of it, so each
+    later pass adds the shortfall its predecessor measured. The closest
+    candidate is kept once, at the end, and only if it beats the cut as it
+    stands. Bounded, so a file that will not converge costs a few seconds and
+    is then left for verify.py to judge.
 
-    `measure(path)`, `renormalize(path) -> candidate` and `keep(candidate, path)`
-    are the ffmpeg-facing parts, injected so the decision is testable on a bare
-    interpreter.
+    `measure(path)`, `renormalize(path, gain_db) -> candidate` and
+    `keep(candidate, path)` are the ffmpeg-facing parts, injected so the
+    decision is testable on a bare interpreter.
     """
     target = float(targets[0])
-    current = float(measure(cut)["input_i"])
+    best_path, best = None, float(measure(cut)["input_i"])
+    gain, last = 0.0, best
     for _ in range(passes):
-        if abs(current - target) <= tolerance:
+        if abs(best - target) <= tolerance:
             break
-        candidate = renormalize(cut)
-        measured = float(measure(candidate)["input_i"])
-        if abs(measured - target) >= abs(current - target):
-            break
-        keep(candidate, cut)
-        current = measured
-    return current
+        gain += target - last
+        candidate = renormalize(cut, gain)
+        last = float(measure(candidate)["input_i"])
+        if abs(last - target) < abs(best - target):
+            best_path, best = candidate, last
+    if best_path is not None:
+        keep(best_path, cut)
+    return best
 
 
 def respell_from_script(
@@ -758,16 +788,12 @@ def main() -> int:
         loudness_command += ["-pix_fmt", "yuv420p", "-movflags", "+faststart", str(cut_path)]
         run_command(loudness_command)
         if loudness_enforced(plan) and any(take_audio.values()):
-            corrected = work_dir / "loudness.mp4"
+            attempts = [0]
 
-            def renormalize(path: Path) -> Path:
-                run_command([
-                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(path),
-                    "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy",
-                    "-af", loudnorm_filter(target_i, target_tp, target_lra),
-                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                    "-movflags", "+faststart", str(corrected),
-                ])
+            def renormalize(path: Path, gain_db: float) -> Path:
+                attempts[0] += 1
+                corrected = work_dir / f"loudness-{attempts[0]}.mp4"
+                run_command(["ffmpeg", *limited_gain_command(path, corrected, gain_db, target_tp)])
                 return corrected
 
             final_i = enforce_loudness(
