@@ -912,8 +912,10 @@ def voice_proof_props(resolved_segments: Sequence[Dict[str, Any]],
         if free is None:
             log.append(f"dropped caption {cue['text']!r} at {cue['from']:.3f}s")
             continue
-        if free[0] > cue["from"] or free[1] < cue["to"]:
+        if free[0] > cue["from"]:
             log.append(f"deferred caption {cue['text']!r} to {free[0]:.3f}-{free[1]:.3f}s")
+        elif free[1] < cue["to"]:
+            log.append(f"cut short caption {cue['text']!r} to {free[0]:.3f}-{free[1]:.3f}s")
         placed_captions.append({**cue, "from": round(free[0], 3), "to": round(free[1], 3)})
 
     out: Dict[str, Any] = {"captions": placed_captions, "keyWords": key_words, "hook": hook,
