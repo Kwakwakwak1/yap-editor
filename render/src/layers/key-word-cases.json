@@ -1,0 +1,19 @@
+{
+  "_comment": "Shared by kinetic.test.ts and tests/test_voiceover.py: the renderer's keyWordIndex and assemble.py's key_word_index must pick the same word, because a voiceover render shows only that word and times it to when it is said.",
+  "cases": [
+    {"words": ["Eight", "minutes,", "thirty-two", "seconds."], "index": 2},
+    {"words": ["Fifteen", "on", "this", "sheet."], "index": 0},
+    {"words": ["It", "is", "8:32"], "index": 2},
+    {"words": ["Absolutely", "nobody", "lost", "20", "pounds"], "index": 3},
+    {"words": ["a", "b"], "index": -1},
+    {"words": ["that", "with", "them"], "index": -1},
+    {"words": [], "index": -1},
+    {"words": ["would", "you"], "index": -1},
+    {"words": ["There", "goes"], "index": 1},
+    {"words": ["Printed,", "cut", "and", "finished.", "Fifteen", "to", "a", "sheet."], "index": 3},
+    {"words": ["A", "Rockler", "bottle.", "A", "foam", "roller.", "Krylon", "Crystal", "Clear."], "index": 1},
+    {"words": ["Twenty", "twenty-four,", "printed", "on", "brass-coloured", "tags."], "index": 4},
+    {"words": ["Café", "crème"], "index": 1},
+    {"words": ["finished"], "index": 0}
+  ]
+}

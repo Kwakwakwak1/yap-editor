@@ -78,3 +78,16 @@ describe("keyFontSize", () => {
     expect(keyFontSize(74, 1.9, "brass-coloured", 100)).toBe(74);
   });
 });
+
+// The same cases assemble.py's key_word_index is held to (tests/test_voiceover.py).
+// A voiceover render shows only the key word and times it to when Kris says it,
+// so the two must agree on which word that is.
+import keyWordCases from "./key-word-cases.json";
+
+describe("keyWordIndex shared cases", () => {
+  for (const c of keyWordCases.cases) {
+    it(`picks ${c.index} from ${JSON.stringify(c.words)}`, () => {
+      expect(keyWordIndex(c.words)).toBe(c.index);
+    });
+  }
+});
