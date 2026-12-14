@@ -40,6 +40,15 @@ export type Segment = {
   /** Set by the cut plan on the segment that lands the payoff; a style's
    *  `reveal` block fires a flash and/or zoom punch at its start. */
   reveal?: boolean;
+  /** The segment's proof card, as the cut plan carried it. Read here only to
+   *  keep the push-in off a card's media; the timed card is `props.cards`. */
+  card?: {
+    text?: string;
+    number?: string;
+    label?: string;
+    media_asset_id?: string;
+    media?: string;
+  };
 };
 
 export type LandscapeProps = {
@@ -65,4 +74,14 @@ export type LandscapeProps = {
 export type StyledReelProps = LandscapeProps & {
   style?: import("./style/types").ResolvedStyle;
   sourceOrientation?: "portrait" | "landscape";
+  /** Voice style only: the hook line, held as a title. */
+  hook?: string;
+  /** Voice style only: when assemble scheduled the hook title. It decides
+   *  every other element's timing around this window, so it wins over the
+   *  renderer's own reckoning. */
+  hookWindow?: {from: number; to: number};
+  /** Voice style only: one bracketed key word per line, timed to his word. */
+  keyWords?: import("./layers/voice").TimedText[];
+  /** Voice style only: proof cards on the cut's clock. */
+  cards?: import("./layers/voice").ProofCard[];
 };

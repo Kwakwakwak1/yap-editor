@@ -16,6 +16,8 @@ import {LogoBug} from "./layers/LogoBug";
 import {LowerThird} from "./layers/LowerThird";
 import {Scrim} from "./layers/Scrim";
 import {StepLabels} from "./layers/StepLabels";
+import {HookTitle, KeyWord, ProofCards} from "./layers/VoiceLayers";
+import {pushInScale} from "./layers/voice";
 import {footageScale, revealAt} from "./layers/reveal";
 import {originFor, scaleAt} from "./layers/zoom";
 import {transitionAt, transitionStyle} from "./transitions/presets";
@@ -70,7 +72,10 @@ export const StyledReel: React.FC<StyledReelProps> = (props) => {
         width={width}
         height={height}
         fit={fit}
-        scale={footageScale(scaleAt(style, props.segments, frame / fps), beat.scale, style)}
+        scale={Math.max(
+          footageScale(scaleAt(style, props.segments, frame / fps), beat.scale, style),
+          pushInScale(props.segments, frame / fps, style.pushIn),
+        )}
         origin={originFor(style)}
         transition={transitionStyle(
           transitionAt(style.transitions, props.segments, frame / fps),
@@ -92,6 +97,19 @@ export const StyledReel: React.FC<StyledReelProps> = (props) => {
       <Headline text={props.headline} spec={furniture.headline} width={width} />
       <StepLabels spec={furniture.stepLabels} segments={props.segments} />
       <LowerThird spec={furniture.lowerThird} />
+      {/* Voice and proof: the card sits under the text, the hook title and
+          bracketed key word above the footage. Each draws nothing unless its
+          style block is present and something is timed for this frame. */}
+      <ProofCards cards={props.cards} spec={style.proofCards} />
+      <HookTitle
+        text={props.hook}
+        spec={style.hookTitle}
+        segments={props.segments}
+        total={props.durationInSeconds ?? 0}
+        captions={style.captions ?? {}}
+        scheduled={props.hookWindow}
+      />
+      <KeyWord keyWords={props.keyWords} spec={style.keyWord} captions={style.captions ?? {}} />
       <Captions captions={props.captions} style={style.captions ?? {}} />
       <LogoBug spec={furniture.logoBug} />
 

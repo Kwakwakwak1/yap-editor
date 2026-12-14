@@ -11,7 +11,7 @@
  * each field.
  */
 
-export type CaptionMode = "word-highlight" | "line-pop" | "static" | "kinetic" | "off";
+export type CaptionMode = "word-highlight" | "line-pop" | "static" | "kinetic" | "voice" | "off";
 export type TextCase = "upper" | "lower" | "sentence" | "as-written";
 export type AnimationPreset = "none" | "pop" | "rise" | "fade" | "blur-in" | "typewriter";
 
@@ -67,6 +67,12 @@ export interface CaptionStyle {
     spring?: {damping?: number; stiffness?: number; mass?: number};
     enter?: EnterExit;
     exit?: EnterExit;
+  };
+  /** Only read when mode is voice. */
+  voice?: {
+    look?: "sans" | "serif";
+    /** Centre of the caption line, as a fraction of frame height. */
+    centerY?: number;
   };
   /** Only read when mode is kinetic. */
   kinetic?: {
@@ -141,6 +147,42 @@ export interface Endcard {
   audio?: "duck" | "silence" | "continue";
 }
 
+/** The bracketed key word of the voice style. */
+export interface KeyWordSpec {
+  enabled?: boolean;
+  size?: number;
+  centerY?: number;
+  fadeMs?: number;
+  color?: string;
+}
+
+/** The hook line held as a title from frame 0. */
+export interface HookTitleSpec {
+  enabled?: boolean;
+  hold?: "first-beat" | "reel";
+  minSeconds?: number;
+  family?: string;
+  weight?: number;
+  size?: number;
+  maxLines?: number;
+  widthPct?: number;
+  top?: number;
+  color?: string;
+}
+
+/** Rounded inset proof cards, drawn only for segments that carry one. */
+export interface ProofCardsSpec {
+  enabled?: boolean;
+  widthPct?: number;
+  radius?: number;
+  /** [x, y] of the card's top-left corner. */
+  inset?: number[];
+  background?: string;
+  ink?: string;
+  accent?: string;
+  family?: string;
+}
+
 export interface ResolvedStyle {
   id?: string;
   version?: number;
@@ -163,6 +205,10 @@ export interface ResolvedStyle {
   transitions?: import("../transitions/presets").TransitionsSpec;
   zoom?: import("../layers/zoom").ZoomSpec;
   reveal?: RevealSpec;
+  keyWord?: KeyWordSpec;
+  hookTitle?: HookTitleSpec;
+  proofCards?: ProofCardsSpec;
+  pushIn?: import("../layers/voice").PushInSpec;
   render?: {
     canvas?: "portrait" | "landscape";
     width?: number;

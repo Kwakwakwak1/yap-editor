@@ -235,8 +235,25 @@ def render_segments(resolved_segments: Sequence[Dict[str, Any]]) -> List[Dict[st
         # Only when set: absent keeps props byte-identical for existing cuts.
         if segment.get("reveal"):
             item["reveal"] = True
+        card = proof_card(segment.get("card"))
+        if card:
+            item["card"] = card
         out.append(item)
     return out
+
+
+#: The fields a proof card may carry; anything else is dropped.
+CARD_FIELDS = ("text", "number", "label", "media_asset_id")
+
+
+def proof_card(value: Any) -> Optional[Dict[str, str]]:
+    """A segment's `card`, reduced to its known, non-blank string fields, or
+    None when nothing drawable is left -- no card means nothing is drawn."""
+    if not isinstance(value, dict):
+        return None
+    card = {key: str(value[key]).strip() for key in CARD_FIELDS
+            if isinstance(value.get(key), (str, int, float)) and str(value[key]).strip()}
+    return card or None
 
 
 def line_words(
@@ -663,6 +680,251 @@ def voiceover_captions(
     return burned, spoken_cues
 
 
+#: Voice captions enter this long before the group's first word (references
+#: lead by 0.0-0.2 s), never earlier than his segment starts.
+CAPTION_LEAD = 0.1
+#: A caption group holds at most this many words.
+CAPTION_MAX_WORDS = 3
+#: A pause longer than this starts a new caption group.
+CAPTION_GAP = 0.5
+#: A group lingers this long after its last word when nothing follows it.
+CAPTION_LINGER = 0.4
+#: The bracketed key word: 0.15 s fade in, 0.8 s hold, 0.15 s fade out.
+KEY_WORD_SECONDS = 0.15 + 0.8 + 0.15
+#: A proof card cuts in this long before the word it proves...
+CARD_LEAD = 0.6
+#: ...and holds this long, or to its segment's end.
+CARD_HOLD = 2.5
+_TRAILING_PUNCTUATION = re.compile(r"[.,!?;:]+$")
+#: A key word starting this close to the cut that ends its line's segment is
+#: dropped: it would land on the next shot.
+KEY_WORD_CUT_GUARD = 0.3
+#: A deferred proof card must still show this long inside its segment.
+CARD_MIN_SECONDS = 1.0
+#: A deferred caption group must still show this long.
+CAPTION_MIN_SECONDS = 0.25
+#: At most this many text elements on screen at once.
+MAX_TEXTS = 2
+
+
+def voice_mode(plan: Dict[str, Any]) -> bool:
+    """Whether this cut is voiced and its style draws voice captions."""
+    mode = (((plan.get("style") or {}).get("captions") or {}).get("mode"))
+    return mode == "voice" and is_voiceover_plan(plan)
+
+
+def _key_word_hit(text: str, said: Sequence[Dict[str, Any]]) -> Optional[Tuple[int, str]]:
+    """(index into `said`, label) of the line's key word as he said it, or None."""
+    tokens = text.split()
+    index = key_word_index(tokens)
+    if index < 0:
+        return None
+    key = _bare(tokens[index]).lower()
+    occurrence = sum(1 for t in tokens[:index] if _bare(t).lower() == key)
+    heard = [i for i, w in enumerate(said) if _bare(w["text"]).lower() == key]
+    if not heard:
+        return None
+    label = _EDGE_PUNCTUATION.sub("", tokens[index]) or tokens[index]
+    return (heard[occurrence] if occurrence < len(heard) else heard[0]), label
+
+
+def _card_cue(card: Dict[str, str], said: Sequence[Dict[str, Any]], offset: float,
+              duration: float) -> Dict[str, Any]:
+    """The card on the cut's clock: CARD_LEAD before the first word of its
+    number (or text) that he says, else at its segment's start; held CARD_HOLD
+    or to the segment's end."""
+    end = offset + duration
+    start = offset
+    probe = card.get("number") or card.get("text") or ""
+    wanted = {_bare(t).lower() for t in probe.split() if _bare(t)}
+    hit = next((w for w in said if _bare(w["text"]).lower() in wanted), None)
+    if hit is not None:
+        start = max(offset, offset + hit["start"] - CARD_LEAD)
+    return {"from": round(start, 3), "to": round(min(start + CARD_HOLD, end), 3), **card}
+
+
+Window = Tuple[float, float]
+
+
+def _overlaps(windows: Sequence[Window], other: Sequence[Window]) -> List[Window]:
+    """Every non-empty intersection of a window in one list with one in the other."""
+    out = []
+    for a0, a1 in windows:
+        for b0, b1 in other:
+            lo, hi = max(a0, b0), min(a1, b1)
+            if hi > lo:
+                out.append((lo, hi))
+    return out
+
+
+def _first_free(blocked: Sequence[Window], start: float, end: float,
+                min_len: float) -> Optional[Window]:
+    """The earliest stretch of [start, end) clear of `blocked` lasting at
+    least `min_len`, or None."""
+    cursor = start
+    for lo, hi in sorted(blocked):
+        if hi <= cursor:
+            continue
+        if lo > cursor and min(lo, end) - cursor >= min_len - 1e-9:
+            return cursor, min(lo, end)
+        cursor = max(cursor, hi)
+        if cursor >= end:
+            return None
+    return (cursor, end) if end - cursor >= min_len - 1e-9 else None
+
+
+def hook_window(resolved_segments: Sequence[Dict[str, Any]], style: Optional[Dict[str, Any]],
+                hook: str) -> Optional[Window]:
+    """When the hook title shows: from 0 to the first cut at or after
+    `minSeconds` (or the whole reel). None when the style draws no title."""
+    spec = (style or {}).get("hookTitle")
+    if not isinstance(spec, dict) or spec.get("enabled") is False or not hook:
+        return None
+    total = sum(float(s.get("duration", 0.0)) for s in resolved_segments)
+    if spec.get("hold") == "reel":
+        return 0.0, round(total, 3)
+    floor = float(spec.get("minSeconds", 3))
+    cuts = [float(s.get("offset", 0.0)) for s in resolved_segments
+            if float(s.get("offset", 0.0)) >= floor - 1e-6]
+    return 0.0, round(min(cuts) if cuts else total, 3)
+
+
+def text_count_at(props: Dict[str, Any], time: float) -> int:
+    """How many text elements a voice-style reel shows at `time` (seconds)."""
+    count = 0
+    window = props.get("hookWindow")
+    if window and window["from"] <= time < window["to"]:
+        count += 1
+    for key in ("keyWords", "cards", "captions"):
+        count += sum(1 for cue in props.get(key) or [] if cue["from"] <= time < cue["to"])
+    return count
+
+
+def voice_proof_props(resolved_segments: Sequence[Dict[str, Any]],
+                      style: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """What the "Voice and proof" style draws over a voiced cut.
+
+    - `captions`: 1-3 word groups of what he said, entering CAPTION_LEAD before
+      the group's first word and swapping hard; only inside voiced segments,
+      so never over silent b-roll. A line's key word is left out of them, and
+      the hook line, which its title already shows, is not captioned.
+    - `keyWords`: per line after the hook, its key word from when he says it,
+      for KEY_WORD_SECONDS (clamped to the segment). The renderer brackets it.
+    - `hook`: the first line, which the renderer holds as a title.
+    - `cards`: each segment's proof card, timed by `_card_cue`.
+    """
+    groups: List[List[Dict[str, Any]]] = []
+    bounds: List[Tuple[float, float]] = []  # (segment start, segment end) per group
+    card_bounds: List[Window] = []
+    log: List[str] = []
+    key_words: List[Dict[str, Any]] = []
+    cards: List[Dict[str, Any]] = []
+    hook = ""
+    for index, segment in enumerate(resolved_segments):
+        offset = float(segment.get("offset", 0.0))
+        duration = float(segment.get("duration", 0.0))
+        end = offset + duration
+        text = str(segment.get("text") or "").strip()
+        said = _spoken_words(segment) if segment.get("voiceover") else []
+        if index == 0:
+            hook = text
+        skip = -1
+        if index > 0 and text and said:
+            hit = _key_word_hit(text, said)
+            if hit is not None:
+                skip, label = hit
+                start = offset + said[skip]["start"]
+                if start >= end - KEY_WORD_CUT_GUARD:
+                    # It would land on the next shot. Still kept out of the
+                    # captions: the line's word is not shown twice either way.
+                    log.append(f"dropped key word {label!r} at {start:.3f}s: "
+                               f"within {KEY_WORD_CUT_GUARD}s of the cut at {end:.3f}s")
+                else:
+                    key_words.append({"from": round(start, 3),
+                                      "to": round(min(start + KEY_WORD_SECONDS, end), 3),
+                                      "text": label})
+        card = proof_card(segment.get("card"))
+        if card:
+            cards.append(_card_cue(card, said, offset, duration))
+            card_bounds.append((offset, end))
+
+        current: List[Dict[str, Any]] = []
+
+        def flush() -> None:
+            if current:
+                groups.append(list(current))
+                bounds.append((offset, end))
+                current.clear()
+
+        # The hook's words are its title; captioning them too would put the
+        # same line on screen twice.
+        for position, word in enumerate(said if index > 0 else []):
+            if position == skip:
+                flush()
+                continue
+            label = _TRAILING_PUNCTUATION.sub("", word["text"]) or word["text"]
+            item = {"from": offset + word["start"], "to": offset + word["end"], "text": label}
+            if current and item["from"] - current[-1]["to"] > CAPTION_GAP:
+                flush()
+            current.append(item)
+            if len(current) >= CAPTION_MAX_WORDS or sentence_end(word["text"]):
+                flush()
+        flush()
+
+    captions: List[Dict[str, Any]] = []
+    for position, (words, (seg_start, seg_end)) in enumerate(zip(groups, bounds)):
+        start = max(seg_start, words[0]["from"] - CAPTION_LEAD)
+        stop = min(words[-1]["to"] + CAPTION_LINGER, seg_end - TEXT_TAIL)
+        if position + 1 < len(groups):
+            following = groups[position + 1][0]["from"] - CAPTION_LEAD
+            following = max(bounds[position + 1][0], following)
+            stop = min(stop, following)
+        stop = max(stop, start + 0.05)
+        cue = caption_cue(words)
+        cue["from"], cue["to"] = round(start, 3), round(stop, 3)
+        captions.append(cue)
+
+    # At most MAX_TEXTS at once, by priority hook title > key word > card >
+    # caption. A lower one is deferred inside its own window if it still fits
+    # there, else dropped; both are logged.
+    window = hook_window(resolved_segments, style, hook)
+    hooks = [window] if window else []
+    keys = [(k["from"], k["to"]) for k in key_words]
+    placed_cards: List[Dict[str, Any]] = []
+    for card, (_seg_start, seg_end) in zip(cards, card_bounds):
+        blocked = _overlaps(hooks, keys)  # hook + key word leave no room
+        free = _first_free(blocked, card["from"], seg_end, CARD_MIN_SECONDS)
+        name = card.get("number") or card.get("text") or card.get("label")
+        if free is None:
+            log.append(f"dropped card {name!r}: no {CARD_MIN_SECONDS}s clear of "
+                       f"the hook title and a key word in its segment")
+            continue
+        if free[0] > card["from"]:
+            log.append(f"deferred card {name!r} {card['from']:.3f}s -> {free[0]:.3f}s")
+        start = free[0]
+        placed_cards.append({**card, "from": round(start, 3),
+                             "to": round(min(start + CARD_HOLD, free[1]), 3)})
+    shown_cards = [(c["from"], c["to"]) for c in placed_cards]
+    blocked = keys + _overlaps(hooks, shown_cards)
+    placed_captions: List[Dict[str, Any]] = []
+    for cue in captions:
+        free = _first_free(blocked, cue["from"], cue["to"], CAPTION_MIN_SECONDS)
+        if free is None:
+            log.append(f"dropped caption {cue['text']!r} at {cue['from']:.3f}s")
+            continue
+        if free[0] > cue["from"]:
+            log.append(f"deferred caption {cue['text']!r} to {free[0]:.3f}-{free[1]:.3f}s")
+        elif free[1] < cue["to"]:
+            log.append(f"cut short caption {cue['text']!r} to {free[0]:.3f}-{free[1]:.3f}s")
+        placed_captions.append({**cue, "from": round(free[0], 3), "to": round(free[1], 3)})
+
+    out: Dict[str, Any] = {"captions": placed_captions, "keyWords": key_words, "hook": hook,
+                           "cards": placed_cards, "log": log}
+    if window:
+        out["hookWindow"] = {"from": window[0], "to": window[1]}
+    return out
+
+
 def write_captions(build_dir: Path, cues: Sequence[Dict[str, Any]],
                    srt_cues: Optional[Sequence[Dict[str, Any]]] = None) -> None:
     """captions.json is what the reel shows; captions.srt what was said.
@@ -1073,7 +1335,19 @@ def main() -> int:
 
         max_words, max_seconds = caption_grouping(
             plan, args.caption_words, args.caption_max_seconds)
-        if is_voiceover_plan(plan):
+        voice_extras: Dict[str, Any] = {}
+        if voice_mode(plan):
+            # "Voice and proof": captions follow his words, one bracketed key
+            # word per line, the hook held as a title, proof cards when a
+            # segment has one. The srt keeps everything he said.
+            voice_extras = voice_proof_props(resolved_segments, plan.get("style"))
+            cues = voice_extras.pop("captions")
+            for line in voice_extras.pop("log"):
+                print(f"Voice text: {line}")
+            _burned, spoken_cues = voiceover_captions(resolved_segments, max_words)
+            skipped_takes, refusals, respelled = [], [], 0
+            write_captions(build_dir, cues, srt_cues=spoken_cues)
+        elif is_voiceover_plan(plan):
             # The reel shows the hook's line and then single key words; the srt
             # keeps everything he said. Nothing to respell: the text on screen
             # is the script's own.
@@ -1114,6 +1388,9 @@ def main() -> int:
                 "durationInSeconds": round(final_duration, 3),
                 "fps": fps,
             }
+            # Only for the voice style: absent keeps every other cut's props
+            # byte-identical.
+            props.update(voice_extras)
             # The style travels inside cuts.json, which is the file that already
             # holds every decision about this video -- one file reproduces one
             # reel, and a second one to keep in sync would drift.
