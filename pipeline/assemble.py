@@ -696,6 +696,15 @@ CARD_LEAD = 0.6
 #: ...and holds this long, or to its segment's end.
 CARD_HOLD = 2.5
 _TRAILING_PUNCTUATION = re.compile(r"[.,!?;:]+$")
+#: A key word starting this close to the cut that ends its line's segment is
+#: dropped: it would land on the next shot.
+KEY_WORD_CUT_GUARD = 0.3
+#: A deferred proof card must still show this long inside its segment.
+CARD_MIN_SECONDS = 1.0
+#: A deferred caption group must still show this long.
+CAPTION_MIN_SECONDS = 0.25
+#: At most this many text elements on screen at once.
+MAX_TEXTS = 2
 
 
 def voice_mode(plan: Dict[str, Any]) -> bool:
@@ -734,7 +743,65 @@ def _card_cue(card: Dict[str, str], said: Sequence[Dict[str, Any]], offset: floa
     return {"from": round(start, 3), "to": round(min(start + CARD_HOLD, end), 3), **card}
 
 
-def voice_proof_props(resolved_segments: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+Window = Tuple[float, float]
+
+
+def _overlaps(windows: Sequence[Window], other: Sequence[Window]) -> List[Window]:
+    """Every non-empty intersection of a window in one list with one in the other."""
+    out = []
+    for a0, a1 in windows:
+        for b0, b1 in other:
+            lo, hi = max(a0, b0), min(a1, b1)
+            if hi > lo:
+                out.append((lo, hi))
+    return out
+
+
+def _first_free(blocked: Sequence[Window], start: float, end: float,
+                min_len: float) -> Optional[Window]:
+    """The earliest stretch of [start, end) clear of `blocked` lasting at
+    least `min_len`, or None."""
+    cursor = start
+    for lo, hi in sorted(blocked):
+        if hi <= cursor:
+            continue
+        if lo > cursor and min(lo, end) - cursor >= min_len - 1e-9:
+            return cursor, min(lo, end)
+        cursor = max(cursor, hi)
+        if cursor >= end:
+            return None
+    return (cursor, end) if end - cursor >= min_len - 1e-9 else None
+
+
+def hook_window(resolved_segments: Sequence[Dict[str, Any]], style: Optional[Dict[str, Any]],
+                hook: str) -> Optional[Window]:
+    """When the hook title shows: from 0 to the first cut at or after
+    `minSeconds` (or the whole reel). None when the style draws no title."""
+    spec = (style or {}).get("hookTitle")
+    if not isinstance(spec, dict) or spec.get("enabled") is False or not hook:
+        return None
+    total = sum(float(s.get("duration", 0.0)) for s in resolved_segments)
+    if spec.get("hold") == "reel":
+        return 0.0, round(total, 3)
+    floor = float(spec.get("minSeconds", 3))
+    cuts = [float(s.get("offset", 0.0)) for s in resolved_segments
+            if float(s.get("offset", 0.0)) >= floor - 1e-6]
+    return 0.0, round(min(cuts) if cuts else total, 3)
+
+
+def text_count_at(props: Dict[str, Any], time: float) -> int:
+    """How many text elements a voice-style reel shows at `time` (seconds)."""
+    count = 0
+    window = props.get("hookWindow")
+    if window and window["from"] <= time < window["to"]:
+        count += 1
+    for key in ("keyWords", "cards", "captions"):
+        count += sum(1 for cue in props.get(key) or [] if cue["from"] <= time < cue["to"])
+    return count
+
+
+def voice_proof_props(resolved_segments: Sequence[Dict[str, Any]],
+                      style: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """What the "Voice and proof" style draws over a voiced cut.
 
     - `captions`: 1-3 word groups of what he said, entering CAPTION_LEAD before
@@ -748,6 +815,8 @@ def voice_proof_props(resolved_segments: Sequence[Dict[str, Any]]) -> Dict[str, 
     """
     groups: List[List[Dict[str, Any]]] = []
     bounds: List[Tuple[float, float]] = []  # (segment start, segment end) per group
+    card_bounds: List[Window] = []
+    log: List[str] = []
     key_words: List[Dict[str, Any]] = []
     cards: List[Dict[str, Any]] = []
     hook = ""
@@ -765,12 +834,19 @@ def voice_proof_props(resolved_segments: Sequence[Dict[str, Any]]) -> Dict[str, 
             if hit is not None:
                 skip, label = hit
                 start = offset + said[skip]["start"]
-                key_words.append({"from": round(start, 3),
-                                  "to": round(min(start + KEY_WORD_SECONDS, end), 3),
-                                  "text": label})
+                if start >= end - KEY_WORD_CUT_GUARD:
+                    # It would land on the next shot. Still kept out of the
+                    # captions: the line's word is not shown twice either way.
+                    log.append(f"dropped key word {label!r} at {start:.3f}s: "
+                               f"within {KEY_WORD_CUT_GUARD}s of the cut at {end:.3f}s")
+                else:
+                    key_words.append({"from": round(start, 3),
+                                      "to": round(min(start + KEY_WORD_SECONDS, end), 3),
+                                      "text": label})
         card = proof_card(segment.get("card"))
         if card:
             cards.append(_card_cue(card, said, offset, duration))
+            card_bounds.append((offset, end))
 
         current: List[Dict[str, Any]] = []
 
@@ -807,7 +883,44 @@ def voice_proof_props(resolved_segments: Sequence[Dict[str, Any]]) -> Dict[str, 
         cue = caption_cue(words)
         cue["from"], cue["to"] = round(start, 3), round(stop, 3)
         captions.append(cue)
-    return {"captions": captions, "keyWords": key_words, "hook": hook, "cards": cards}
+
+    # At most MAX_TEXTS at once, by priority hook title > key word > card >
+    # caption. A lower one is deferred inside its own window if it still fits
+    # there, else dropped; both are logged.
+    window = hook_window(resolved_segments, style, hook)
+    hooks = [window] if window else []
+    keys = [(k["from"], k["to"]) for k in key_words]
+    placed_cards: List[Dict[str, Any]] = []
+    for card, (_seg_start, seg_end) in zip(cards, card_bounds):
+        blocked = _overlaps(hooks, keys)  # hook + key word leave no room
+        free = _first_free(blocked, card["from"], seg_end, CARD_MIN_SECONDS)
+        name = card.get("number") or card.get("text") or card.get("label")
+        if free is None:
+            log.append(f"dropped card {name!r}: no {CARD_MIN_SECONDS}s clear of "
+                       f"the hook title and a key word in its segment")
+            continue
+        if free[0] > card["from"]:
+            log.append(f"deferred card {name!r} {card['from']:.3f}s -> {free[0]:.3f}s")
+        start = free[0]
+        placed_cards.append({**card, "from": round(start, 3),
+                             "to": round(min(start + CARD_HOLD, free[1]), 3)})
+    shown_cards = [(c["from"], c["to"]) for c in placed_cards]
+    blocked = keys + _overlaps(hooks, shown_cards)
+    placed_captions: List[Dict[str, Any]] = []
+    for cue in captions:
+        free = _first_free(blocked, cue["from"], cue["to"], CAPTION_MIN_SECONDS)
+        if free is None:
+            log.append(f"dropped caption {cue['text']!r} at {cue['from']:.3f}s")
+            continue
+        if free[0] > cue["from"] or free[1] < cue["to"]:
+            log.append(f"deferred caption {cue['text']!r} to {free[0]:.3f}-{free[1]:.3f}s")
+        placed_captions.append({**cue, "from": round(free[0], 3), "to": round(free[1], 3)})
+
+    out: Dict[str, Any] = {"captions": placed_captions, "keyWords": key_words, "hook": hook,
+                           "cards": placed_cards, "log": log}
+    if window:
+        out["hookWindow"] = {"from": window[0], "to": window[1]}
+    return out
 
 
 def write_captions(build_dir: Path, cues: Sequence[Dict[str, Any]],
@@ -1225,8 +1338,10 @@ def main() -> int:
             # "Voice and proof": captions follow his words, one bracketed key
             # word per line, the hook held as a title, proof cards when a
             # segment has one. The srt keeps everything he said.
-            voice_extras = voice_proof_props(resolved_segments)
+            voice_extras = voice_proof_props(resolved_segments, plan.get("style"))
             cues = voice_extras.pop("captions")
+            for line in voice_extras.pop("log"):
+                print(f"Voice text: {line}")
             _burned, spoken_cues = voiceover_captions(resolved_segments, max_words)
             skipped_takes, refusals, respelled = [], [], 0
             write_captions(build_dir, cues, srt_cues=spoken_cues)

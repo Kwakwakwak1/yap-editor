@@ -76,6 +76,10 @@ export type StyledReelProps = LandscapeProps & {
   sourceOrientation?: "portrait" | "landscape";
   /** Voice style only: the hook line, held as a title. */
   hook?: string;
+  /** Voice style only: when assemble scheduled the hook title. It decides
+   *  every other element's timing around this window, so it wins over the
+   *  renderer's own reckoning. */
+  hookWindow?: {from: number; to: number};
   /** Voice style only: one bracketed key word per line, timed to his word. */
   keyWords?: import("./layers/voice").TimedText[];
   /** Voice style only: proof cards on the cut's clock. */

@@ -27,8 +27,11 @@ from assemble import (  # noqa: E402
     CAPTION_LEAD,
     CARD_HOLD,
     CARD_LEAD,
+    CARD_MIN_SECONDS,
+    KEY_WORD_CUT_GUARD,
     KEY_WORD_SECONDS,
     render_segments,
+    text_count_at,
     voice_mode,
     voice_proof_props,
 )
@@ -38,7 +41,7 @@ def spoken(*words):
     return [{"word": w, "start": s, "end": e} for w, s, e in words]
 
 
-class VoiceProofProps(unittest.TestCase):
+class Fixture:
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
@@ -74,6 +77,9 @@ class VoiceProofProps(unittest.TestCase):
                                 ("A", 1.1, 1.2), ("foam", 1.2, 1.5), ("roller.", 1.5, 2.0))),
         ]
 
+
+
+class VoiceProofProps(Fixture, unittest.TestCase):
     # --- captions -----------------------------------------------------------
 
     def test_caption_groups_hold_one_to_three_words(self):
@@ -84,9 +90,15 @@ class VoiceProofProps(unittest.TestCase):
             self.assertLessEqual(len(cue["text"].split()), 3, cue)
 
     def test_a_group_enters_a_tenth_before_its_first_word(self):
-        props = voice_proof_props(self.plan())
-        # "to a sheet" -- his "to" is 1.7 s into the take that starts at 1.6.
-        cue = next(c for c in props["captions"] if c["text"].startswith("to"))
+        plan = self.plan()
+        # A line with no key word, so nothing hides its captions.
+        plan[1] = self.segment("And so it is, and so on.", 1.6, 3.0,
+                               spoken(("And", 0.0, 0.2), ("so", 0.2, 0.4), ("it", 0.4, 0.5),
+                                      ("is,", 0.5, 0.7), ("and", 1.7, 1.8), ("so", 1.8, 1.9),
+                                      ("on.", 1.9, 2.2)))
+        props = voice_proof_props(plan)
+        # "and so on" -- his "and" is 1.7 s into the take that starts at 1.6.
+        cue = next(c for c in props["captions"] if c["text"] == "and so on")
         self.assertAlmostEqual(cue["from"], 1.6 + 1.7 - CAPTION_LEAD, places=3)
         self.assertAlmostEqual(CAPTION_LEAD, 0.1)
 
@@ -164,7 +176,7 @@ class VoiceProofProps(unittest.TestCase):
         self.assertNotIn("Rockler", words)
         # The words around it are still captioned.
         self.assertIn("finished", words)
-        self.assertIn("bottle", words)
+        self.assertIn("roller", words)
 
     def test_a_key_word_he_did_not_say_is_captioned_normally(self):
         plan = self.plan()
@@ -231,6 +243,101 @@ class VoiceProofProps(unittest.TestCase):
         plan = self.plan()
         plan[1]["card"] = {"colour": "red", "text": "  "}
         self.assertEqual(voice_proof_props(plan)["cards"], [])
+
+
+VOICE_STYLE = {"captions": {"mode": "voice"},
+               "hookTitle": {"enabled": True, "hold": "first-beat", "minSeconds": 3}}
+
+
+class TextDensity(Fixture, unittest.TestCase):
+    """At most two text elements at once, by priority hook title > key word >
+    proof card > caption; captions hidden while a key word shows."""
+
+    def props(self, plan=None, style=VOICE_STYLE):
+        return voice_proof_props(plan or self.plan(), style)
+
+    def times(self, props, end=10.0):
+        return [i / 30 for i in range(int(end * 30))]
+
+    def test_never_more_than_two_texts_on_screen(self):
+        props = self.props()
+        self.assertEqual(max(text_count_at(props, t) for t in self.times(props)), 2)
+
+    def test_no_caption_while_a_key_word_shows(self):
+        props = self.props()
+        for key in props["keyWords"]:
+            for cue in props["captions"]:
+                self.assertFalse(cue["from"] < key["to"] and key["from"] < cue["to"], (key, cue))
+
+    def test_the_hook_title_has_at_most_one_companion(self):
+        props = self.props()
+        hook = props["hookWindow"]
+        for t in self.times(props):
+            if hook["from"] <= t < hook["to"]:
+                self.assertLessEqual(text_count_at(props, t), 2, t)
+
+    def test_the_hook_holds_to_the_first_cut_after_three_seconds(self):
+        self.assertEqual(self.props()["hookWindow"], {"from": 0.0, "to": 4.6})
+
+    def test_the_hook_can_hold_the_whole_reel(self):
+        style = {**VOICE_STYLE, "hookTitle": {"enabled": True, "hold": "reel"}}
+        self.assertEqual(self.props(style=style)["hookWindow"], {"from": 0.0, "to": 9.1})
+
+    def test_no_hook_window_without_a_hook_title(self):
+        self.assertNotIn("hookWindow", voice_proof_props(self.plan()))
+        off = {**VOICE_STYLE, "hookTitle": {"enabled": False}}
+        self.assertNotIn("hookWindow", self.props(style=off))
+
+    def test_a_card_under_the_hook_waits_for_the_key_word_to_go(self):
+        plan = self.plan()
+        # "finished" is this line's key word (no digit in the script line).
+        plan[1] = self.segment("Printed, cut and finished. Fifteen to a sheet.", 1.6, 3.0,
+                               spoken(("Printed,", 0.0, 0.4), ("finished.", 0.72, 1.2),
+                                      ("15", 1.3, 1.7)),
+                               card={"number": "15", "label": "per sheet"})
+        props = self.props(plan)
+        key = props["keyWords"][0]
+        card = props["cards"][0]
+        self.assertAlmostEqual(card["from"], key["to"], places=3)
+        self.assertAlmostEqual(card["to"], 4.6, places=3)
+        self.assertGreaterEqual(card["to"] - card["from"], CARD_MIN_SECONDS)
+        self.assertTrue(any("card" in line and "deferred" in line for line in props["log"]))
+
+    def test_a_card_with_no_room_left_is_dropped_and_logged(self):
+        plan = self.plan()
+        # "15" is the key word here and sits under the hook to 4.0 s; the card
+        # cannot fit before (2.3-2.9) or after (4.0-4.6) it.
+        props = self.props(plan)
+        self.assertEqual(props["cards"], [])
+        self.assertTrue(any("dropped card" in line for line in props["log"]), props["log"])
+
+    def test_captions_wait_out_the_hook_and_a_card_together(self):
+        plan = self.plan()
+        plan[1] = self.segment("And so it is, and so on.", 1.6, 3.0,
+                               spoken(("And", 0.0, 0.2), ("so", 0.2, 0.4), ("it", 0.4, 0.5),
+                                      ("is,", 0.5, 0.7), ("and", 1.7, 1.8), ("so", 1.8, 1.9),
+                                      ("on.", 1.9, 2.2)),
+                               card={"text": "Proof"})
+        props = self.props(plan)
+        card = props["cards"][0]
+        hook = props["hookWindow"]
+        for cue in props["captions"]:
+            both = (max(card["from"], hook["from"]), min(card["to"], hook["to"]))
+            self.assertFalse(cue["from"] < both[1] and both[0] < cue["to"], cue)
+
+    def test_a_key_word_just_before_its_cut_is_dropped(self):
+        plan = self.plan()
+        # "Rockler" lands 0.2 s before the cut that ends its segment.
+        plan[3] = self.segment("A Rockler bottle.", 6.6, 2.5,
+                               spoken(("A", 0.0, 0.1), ("bottle.", 0.3, 0.8),
+                                      ("Rockler", 2.3, 2.45)))
+        props = self.props(plan)
+        self.assertNotIn("Rockler", [k["text"] for k in props["keyWords"]])
+        self.assertTrue(any("Rockler" in line for line in props["log"]))
+        self.assertAlmostEqual(KEY_WORD_CUT_GUARD, 0.3)
+
+    def test_a_key_word_clear_of_its_cut_stays(self):
+        self.assertIn("Rockler", [k["text"] for k in self.props()["keyWords"]])
 
 
 class SegmentsCarryTheirCard(unittest.TestCase):

@@ -107,6 +107,7 @@ export const StyledReel: React.FC<StyledReelProps> = (props) => {
         segments={props.segments}
         total={props.durationInSeconds ?? 0}
         captions={style.captions ?? {}}
+        scheduled={props.hookWindow}
       />
       <KeyWord keyWords={props.keyWords} spec={style.keyWord} captions={style.captions ?? {}} />
       <Captions captions={props.captions} style={style.captions ?? {}} />

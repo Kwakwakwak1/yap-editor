@@ -114,11 +114,12 @@ export const HookTitle: React.FC<{
   segments: Segment[] | undefined;
   total: number;
   captions: CaptionStyle;
-}> = ({text, spec, segments, total, captions}) => {
+  scheduled?: {from: number; to: number};
+}> = ({text, spec, segments, total, captions, scheduled}) => {
   const frame = useCurrentFrame();
   const {fps, width} = useVideoConfig();
   if (!spec || spec.enabled === false || !text?.trim()) return null;
-  const window = hookTitleWindow(segments, total, spec.hold, spec.minSeconds ?? 3);
+  const window = scheduled ?? hookTitleWindow(segments, total, spec.hold, spec.minSeconds ?? 3);
   const time = frame / fps;
   if (time < window.from || time >= window.to) return null;
   const maxWidth = Math.round(width * (spec.widthPct ?? 0.8));
