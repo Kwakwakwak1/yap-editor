@@ -8,6 +8,8 @@ import {
   fitFontSize,
   hookTitleWindow,
   keyWordOpacity,
+  footageScaleWithPunch,
+  punchInScale,
   pushInScale,
   voiceLook,
 } from "./voice";
@@ -158,5 +160,36 @@ describe("fitting text", () => {
     const size = fitFontSize(text, 90, 860, 2);
     expect(size).toBeLessThan(90);
     expect(text.length * size * 0.55).toBeLessThanOrEqual(860 * 2 + 1);
+  });
+});
+
+describe("punch-in on the key word", () => {
+  const fps = 30;
+  const punch = [{from: 2.0, to: 3.0}];
+
+  it("is at rest outside its window", () => {
+    expect(punchInScale(punch, 1.99, fps)).toBe(1);
+    expect(punchInScale(punch, 3.0, fps)).toBe(1);
+    expect(punchInScale(undefined, 2.5, fps)).toBe(1);
+  });
+
+  it("snaps to 1.12 within four frames", () => {
+    expect(punchInScale(punch, 2.0, fps)).toBe(1);
+    expect(punchInScale(punch, 2.0 + 2 / fps, fps)).toBeGreaterThan(1.06);
+    expect(punchInScale(punch, 2.0 + 4 / fps, fps)).toBeCloseTo(1.12, 6);
+  });
+
+  it("holds, then eases back over the last ten frames", () => {
+    expect(punchInScale(punch, 2.5, fps)).toBeCloseTo(1.12, 6);
+    expect(punchInScale(punch, 3.0 - 10 / fps, fps)).toBeCloseTo(1.12, 6);
+    const mid = punchInScale(punch, 3.0 - 5 / fps, fps);
+    expect(mid).toBeGreaterThan(1.03);
+    expect(mid).toBeLessThan(1.09);
+    expect(punchInScale(punch, 3.0 - 0.5 / fps, fps)).toBeLessThan(1.01);
+  });
+
+  it("rides on the push-in rather than replacing it", () => {
+    expect(footageScaleWithPunch(1.05, punch, 2.5, fps)).toBeCloseTo(1.05 * 1.12, 6);
+    expect(footageScaleWithPunch(1.05, punch, 1.0, fps)).toBeCloseTo(1.05, 6);
   });
 });
