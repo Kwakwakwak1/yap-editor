@@ -111,6 +111,19 @@ class VoiceProofProps(unittest.TestCase):
         for cue in cues:
             self.assertFalse(cue["from"] < 6.6 and cue["to"] > 4.6, cue)
 
+    def test_a_group_never_lingers_into_the_silent_shot_after_it(self):
+        plan = self.plan()
+        # His last word ends 0.1 s before his segment does; the linger would
+        # carry it into the silent b-roll that follows.
+        plan[1] = self.segment("Printed, cut and finished. Done now.", 1.6, 3.0,
+                               spoken(("Printed,", 0.0, 0.4), ("cut", 0.45, 0.6),
+                                      ("and", 0.6, 0.7), ("finished.", 0.72, 1.2),
+                                      ("done", 2.4, 2.6), ("now.", 2.6, 2.9)))
+        cues = voice_proof_props(plan)["captions"]
+        self.assertIn("done now", [c["text"] for c in cues])
+        for cue in cues:
+            self.assertFalse(cue["from"] < 6.6 and cue["to"] > 4.6, cue)
+
     def test_captions_are_only_words_he_said(self):
         plan = self.plan()
         said = {"a", "sheet", "of", "plywood", "printed", "cut", "and", "finished", "15", "to",
@@ -192,6 +205,16 @@ class VoiceProofProps(unittest.TestCase):
         card = voice_proof_props(plan)["cards"][1]
         self.assertAlmostEqual(card["from"], 6.6, places=3)
         self.assertAlmostEqual(card["to"], 6.6 + CARD_HOLD, places=3)
+
+    def test_a_card_on_a_long_shot_holds_two_and_a_half_seconds(self):
+        plan = self.plan()
+        plan[3] = self.segment("A Rockler bottle. A foam roller.", 6.6, 5.0,
+                               spoken(("A", 0.0, 0.1), ("Rockler", 0.1, 0.6)),
+                               card={"text": "Glue, roller, sealer"})
+        card = voice_proof_props(plan)["cards"][1]
+        self.assertAlmostEqual(card["from"], 6.6, places=3)
+        self.assertAlmostEqual(card["to"], 6.6 + CARD_HOLD, places=3)
+        self.assertAlmostEqual(CARD_HOLD, 2.5)
 
     def test_the_lead_is_clamped_to_the_segment_start(self):
         plan = self.plan()
