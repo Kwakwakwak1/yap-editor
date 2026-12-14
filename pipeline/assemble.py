@@ -433,9 +433,245 @@ def build_captions(
     return cues, skipped, refusals
 
 
-def write_captions(build_dir: Path, cues: Sequence[Dict[str, Any]]) -> None:
+#: Words long enough to qualify as a key word that never carry the point.
+#: Mirrors render/src/layers/kinetic.ts STOP_WORDS; both are held to
+#: render/src/layers/key-word-cases.json.
+KEY_STOP_WORDS = frozenset({
+    "the", "and", "that", "this", "with", "from", "have", "your", "what", "when",
+    "then", "them", "they", "into", "just", "like", "will", "would", "there",
+    "their", "about", "been", "were",
+})
+
+_NOT_ALNUM = re.compile(r"[\W_]+", re.UNICODE)
+_EDGE_PUNCTUATION = re.compile(r"^[\W_]+|[\W_]+$", re.UNICODE)
+
+
+def _bare(token: str) -> str:
+    return _NOT_ALNUM.sub("", token)
+
+
+def key_word_index(words: Sequence[str]) -> int:
+    """Which word of a line is its key word, or -1. The renderer's rule.
+
+    A port of `keyWordIndex` in render/src/layers/kinetic.ts: a word with a
+    digit wins outright, else the longest word of four or more letters that is
+    not a stop word, earliest on ties, punctuation ignored. A voiceover render
+    shows only this word after the hook, so the two must agree -- a shared
+    fixture holds both to the same cases.
+    """
+    stripped = [_bare(str(word)) for word in words]
+    for index, word in enumerate(stripped):
+        if any(ch in "0123456789" for ch in word):
+            return index
+    best, best_length = -1, 0
+    for index, word in enumerate(stripped):
+        letters = sum(1 for ch in word if ch.isalpha())
+        if letters < 4 or word.lower() in KEY_STOP_WORDS:
+            continue
+        if letters > best_length:
+            best, best_length = index, letters
+    return best
+
+
+#: How far under Kris's voice the clip's own sound sits (VOICEOVER-CONTRACT).
+VOICEOVER_DUCK_DB = 18.0
+#: A bed measured quieter than this is treated as silence and left out: a
+#: silent track muxed under a silent clip measures -inf or close to it.
+SILENT_BED_LUFS = -60.0
+#: Text leaves this long before its segment ends, as a typed line always has.
+TEXT_TAIL = 0.05
+
+
+def is_voiceover_plan(plan: Dict[str, Any]) -> bool:
+    """Whether this cut is driven by recorded voiceover takes.
+
+    Read off the segments themselves: the render worker writes `voiceover` onto
+    each voiced segment from the prep result, and nothing else writes it.
+    """
+    return any(
+        isinstance(seg, dict) and seg.get("voiceover")
+        for seg in plan.get("segments") or [])
+
+
+def bed_gain_db(voice_i: float, bed_i: Optional[float],
+                duck: float = VOICEOVER_DUCK_DB) -> Optional[float]:
+    """Gain for the clip's own sound so it sits `duck` dB under the voice.
+
+    Never lifts a bed (a quiet room stays quiet). None means leave the bed out:
+    it is silence. A voice that could not be measured gets the plain duck.
+    """
+    if bed_i is None or not math.isfinite(bed_i) or bed_i < SILENT_BED_LUFS:
+        return None
+    if voice_i is None or not math.isfinite(voice_i):
+        return -duck
+    return min(0.0, float(voice_i) - duck - float(bed_i))
+
+
+def extract_voiceover_segment(
+    source: Path, start: float, end: float, hold: float, voice: Path,
+    duration: float, out: Path, work_dir: Path, video_filter: str, encoder: str,
+) -> None:
+    """One voiced segment: `duration` seconds of picture, his take on top.
+
+    The picture is `start`-`end` of the source with no pad (the window was
+    sized to his take in prep), and the last frame is held when the clip is
+    shorter than the take -- held rather than slowed, so motion never looks
+    wrong. The clip's own sound runs under the voice at `bed_gain_db`.
+    Loudness is left to the recipe pass after the concat.
+    """
+    window = max(0.0, float(end) - float(start))
+    # Always pad a little past the window: `-t duration` trims, and a window a
+    # frame short of the take must not end the segment early.
+    pad = max(float(hold), float(duration) - window, 0.0) + 0.2
+    clip_args = ["-ss", f"{float(start):.3f}", "-t", f"{window:.3f}", "-i", str(source)]
+
+    # The bed is measured on its own first, so it can be set under the voice.
+    bed = work_dir / f"{out.stem}.bed.wav"
+    run_command([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *clip_args,
+        "-map", "0:a:0", "-vn", "-ar", "48000", "-ac", "2", str(bed),
+    ])
+
+    def integrated(path: Path) -> Optional[float]:
+        try:
+            return float(measure_loudness(path, -14, -1.5, 11)["input_i"])
+        except (RuntimeError, KeyError, ValueError):
+            return None
+
+    voice_i = integrated(voice)
+    bed_i = integrated(bed)
+    bed.unlink(missing_ok=True)
+    if bed_i is None:
+        gain: Optional[float] = -VOICEOVER_DUCK_DB  # unmeasurable: duck it blind
+    else:
+        gain = bed_gain_db(voice_i if voice_i is not None else float("nan"), bed_i)
+
+    # One encode, like every other segment, so the voiced ones concat cleanly.
+    video = f"[0:v]{video_filter},tpad=stop_mode=clone:stop_duration={pad:.3f}[vid]"
+    voice_chain = "[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[v]"
+    if gain is None:
+        graph = f"{video};{voice_chain};[v]anull[a]"
+    else:
+        graph = (f"{video};{voice_chain};[0:a]aresample=48000,"
+                 f"aformat=sample_fmts=fltp:channel_layouts=stereo,volume={gain:.2f}dB,apad[b];"
+                 f"[v][b]amix=inputs=2:duration=longest:normalize=0[a]")
+    print(f"    voiceover: voice {voice_i if voice_i is not None else 'n/a'} LUFS, "
+          f"bed {bed_i if bed_i is not None else 'n/a'} LUFS, bed gain "
+          f"{'dropped' if gain is None else f'{gain:.1f} dB'}")
+    run_command([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", *clip_args,
+        "-i", str(voice), "-filter_complex", graph, "-map", "[vid]", "-map", "[a]",
+        "-t", f"{float(duration):.3f}",
+        "-c:v", encoder, *encoder_args(encoder), "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        "-avoid_negative_ts", "make_zero", str(out),
+    ])
+
+
+def _spoken_words(segment: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """His words for one voiced segment, on the take's own clock."""
+    value = (segment.get("voiceover") or {}).get("words")
+    if not value:
+        return []
+    path = repo_path(str(value))
+    if not path.exists():
+        return []
+    out = []
+    for item in caption_words(path):
+        try:
+            out.append({"text": str(item["word"]).strip(),
+                        "start": float(item["start"]), "end": float(item["end"])})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return [w for w in out if w["text"]]
+
+
+def _hook_words(text: str, spoken: Sequence[Dict[str, Any]], offset: float,
+                duration: float) -> List[Dict[str, Any]]:
+    """The hook's line, each word timed to when he says it if his words are
+    the line's words; otherwise typed on reading time, as a typed line is."""
+    tokens = text.split()
+    said = [w for w in spoken if _bare(w["text"])]
+    if tokens and [_bare(t).lower() for t in tokens] == [_bare(w["text"]).lower() for w in said]:
+        end = offset + duration - TEXT_TAIL
+        words = []
+        for index, (token, word) in enumerate(zip(tokens, said)):
+            start = offset + word["start"]
+            stop = offset + said[index + 1]["start"] if index + 1 < len(said) else max(end, start + 0.05)
+            words.append({"from": round(start, 3), "to": round(stop, 3), "text": token})
+        return words
+    return line_words(text, offset, duration)
+
+
+def _key_word_cue(text: str, spoken: Sequence[Dict[str, Any]], offset: float,
+                  duration: float) -> Optional[Dict[str, Any]]:
+    """The line's key word alone, from when he says it to the segment's end.
+
+    None when the line has no key word or he never says it -- no text is
+    better than a word that arrives at the wrong moment.
+    """
+    tokens = text.split()
+    index = key_word_index(tokens)
+    if index < 0:
+        return None
+    key = _bare(tokens[index]).lower()
+    occurrence = sum(1 for t in tokens[:index] if _bare(t).lower() == key)
+    heard = [w for w in spoken if _bare(w["text"]).lower() == key]
+    if not heard:
+        return None
+    word = heard[occurrence] if occurrence < len(heard) else heard[0]
+    start = offset + word["start"]
+    end = max(offset + duration - TEXT_TAIL, start + 0.05)
+    label = _EDGE_PUNCTUATION.sub("", tokens[index]) or tokens[index]
+    return caption_cue([{"from": start, "to": end, "text": label}])
+
+
+def voiceover_captions(
+    resolved_segments: Sequence[Dict[str, Any]], max_words: int = 5,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """`(burned, spoken)` cues for a voiceover cut.
+
+    `burned` is what goes on screen: the hook's line as kinetic text, then for
+    every later segment only its key word, timed to when he says it, or nothing.
+    `spoken` is everything he said, for captions.srt; it is never burned in.
+    """
+    burned: List[Dict[str, Any]] = []
+    spoken_cues: List[Dict[str, Any]] = []
+    for index, segment in enumerate(resolved_segments):
+        offset = float(segment.get("offset", 0.0))
+        duration = float(segment.get("duration", 0.0))
+        text = str(segment.get("text") or "").strip()
+        said = _spoken_words(segment) if segment.get("voiceover") else []
+        if index == 0:
+            if text:
+                words = _hook_words(text, said, offset, duration)
+                if words:
+                    burned.append(caption_cue(words))
+        elif text and said:
+            cue = _key_word_cue(text, said, offset, duration)
+            if cue is not None:
+                burned.append(cue)
+        current: List[Dict[str, Any]] = []
+        for word in said:
+            current.append({"from": offset + word["start"], "to": offset + word["end"],
+                            "text": word["text"]})
+            if len(current) >= max_words or sentence_end(word["text"]):
+                spoken_cues.append(caption_cue(current))
+                current = []
+        if current:
+            spoken_cues.append(caption_cue(current))
+    return burned, spoken_cues
+
+
+def write_captions(build_dir: Path, cues: Sequence[Dict[str, Any]],
+                   srt_cues: Optional[Sequence[Dict[str, Any]]] = None) -> None:
+    """captions.json is what the reel shows; captions.srt what was said.
+
+    The same list for every cut but a voiceover one, whose srt carries his
+    whole lines for accessibility while the reel shows only key words.
+    """
     srt_blocks: List[str] = []
-    for index, cue in enumerate(cues, start=1):
+    for index, cue in enumerate(cues if srt_cues is None else srt_cues, start=1):
         srt_blocks.append(
             f"{index}\n{format_srt_time(cue['from'])} --> {format_srt_time(cue['to'])}\n"
             f"{cue['text']}\n"
@@ -709,6 +945,30 @@ def main() -> int:
                 raise ValueError(f"segment {index - 1} has no duration after padding")
             padded_duration = padded_end - padded_start
             segment_path = work_dir / f"seg_{index:03d}.mp4"
+            voiceover = segment.get("voiceover")
+            if voiceover:
+                # His take sets the length; the window was sized to it in prep,
+                # so it is cut exactly, with no pad either side.
+                take_length = number(voiceover.get("duration"), f"segment {index - 1} voiceover duration")
+                print(f"  extracting voiced segment {index}: {display_path(source)} "
+                      f"{source_start:.3f}-{source_end:.3f}s for {take_length:.3f}s")
+                extract_voiceover_segment(
+                    source=source, start=source_start, end=source_end,
+                    hold=float(voiceover.get("hold") or 0.0),
+                    voice=repo_path(str(voiceover["audio"])), duration=take_length,
+                    out=segment_path, work_dir=work_dir,
+                    video_filter=",".join(part for part in (
+                        segment_scale_filter(args.width, target), f"fps={fps}",
+                        grade_filters, "format=yuv420p") if part),
+                    encoder=args.encoder)
+                resolved_segments.append({
+                    **segment,
+                    "padded_start": round(source_start, 3),
+                    "padded_end": round(source_end, 3),
+                    "duration": round(media_duration(segment_path), 3),
+                    "offset": 0.0,
+                })
+                continue
             command = [
                 "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                 "-ss", f"{padded_start:.3f}", "-i", str(source),
@@ -813,10 +1073,18 @@ def main() -> int:
 
         max_words, max_seconds = caption_grouping(
             plan, args.caption_words, args.caption_max_seconds)
-        cues, skipped_takes, refusals = build_captions(
-            plan, resolved_segments, max_words, max_seconds)
-        cues, respelled = respell_from_script(plan, resolved_segments, cues)
-        write_captions(build_dir, cues)
+        if is_voiceover_plan(plan):
+            # The reel shows the hook's line and then single key words; the srt
+            # keeps everything he said. Nothing to respell: the text on screen
+            # is the script's own.
+            cues, spoken_cues = voiceover_captions(resolved_segments, max_words)
+            skipped_takes, refusals, respelled = [], [], 0
+            write_captions(build_dir, cues, srt_cues=spoken_cues)
+        else:
+            cues, skipped_takes, refusals = build_captions(
+                plan, resolved_segments, max_words, max_seconds)
+            cues, respelled = respell_from_script(plan, resolved_segments, cues)
+            write_captions(build_dir, cues)
         if respelled:
             print(f"Script spelling: {respelled} cue(s) respelled from the script")
         for refusal in refusals:
