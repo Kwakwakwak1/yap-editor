@@ -10,6 +10,7 @@ import {
 import type {CaptionStyle} from "../style/types";
 import type {Caption} from "../types";
 import {KineticCaptions} from "./KineticCaptions";
+import {VoiceCaptions} from "./VoiceLayers";
 import {wordsFor} from "./kinetic";
 
 export const Captions: React.FC<{captions: Caption[]; style: CaptionStyle}> = ({
@@ -22,6 +23,7 @@ export const Captions: React.FC<{captions: Caption[]; style: CaptionStyle}> = ({
 
   if (style.mode === "off") return null;
   if (style.mode === "kinetic") return <KineticCaptions captions={captions} style={style} />;
+  if (style.mode === "voice") return <VoiceCaptions captions={captions} style={style} />;
 
   const active = captions.find((cue) => time >= cue.from && time <= cue.to);
   if (!active) return null;
