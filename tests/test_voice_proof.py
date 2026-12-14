@@ -92,10 +92,14 @@ class VoiceProofProps(unittest.TestCase):
 
     def test_the_lead_never_reaches_back_before_his_segment(self):
         props = voice_proof_props(self.plan())
-        first_in_second = min((c for c in props["captions"] if c["from"] >= 1.5),
-                              key=lambda c: c["from"])
-        self.assertAlmostEqual(first_in_second["from"], 1.6, places=3)
-        self.assertEqual(props["captions"][0]["from"], 0.0)
+        # "Printed" is said at the very start of the take that starts at 1.6.
+        self.assertAlmostEqual(props["captions"][0]["from"], 1.6, places=3)
+
+    def test_the_hook_line_is_not_captioned_under_its_own_title(self):
+        # The title already shows the hook's words; captioning them too puts
+        # the same line on screen twice.
+        cues = voice_proof_props(self.plan())["captions"]
+        self.assertTrue(all(c["from"] >= 1.6 for c in cues), cues[:2])
 
     def test_captions_swap_hard_and_never_overlap(self):
         cues = voice_proof_props(self.plan())["captions"]

@@ -739,7 +739,8 @@ def voice_proof_props(resolved_segments: Sequence[Dict[str, Any]]) -> Dict[str, 
 
     - `captions`: 1-3 word groups of what he said, entering CAPTION_LEAD before
       the group's first word and swapping hard; only inside voiced segments,
-      so never over silent b-roll. A line's key word is left out of them.
+      so never over silent b-roll. A line's key word is left out of them, and
+      the hook line, which its title already shows, is not captioned.
     - `keyWords`: per line after the hook, its key word from when he says it,
       for KEY_WORD_SECONDS (clamped to the segment). The renderer brackets it.
     - `hook`: the first line, which the renderer holds as a title.
@@ -779,7 +780,9 @@ def voice_proof_props(resolved_segments: Sequence[Dict[str, Any]]) -> Dict[str, 
                 bounds.append((offset, end))
                 current.clear()
 
-        for position, word in enumerate(said):
+        # The hook's words are its title; captioning them too would put the
+        # same line on screen twice.
+        for position, word in enumerate(said if index > 0 else []):
             if position == skip:
                 flush()
                 continue

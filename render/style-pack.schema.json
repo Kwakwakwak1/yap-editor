@@ -672,7 +672,7 @@
           "type": "number",
           "minimum": 0.15,
           "maximum": 0.6,
-          "default": 0.36
+          "default": 0.4
         },
         "fadeMs": {
           "type": "integer",
@@ -738,7 +738,7 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 900,
-          "default": 230
+          "default": 220
         },
         "color": {
           "$ref": "#/$defs/colorRef"
@@ -748,7 +748,7 @@
     "proofCards": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Voice style: a rounded inset card for any segment carrying `card` (text, number, label). Hard cut in 0.6 s before the word it proves (never before its segment), held 2.5 s or to the segment end. No card, nothing drawn.",
+      "description": "Voice style: a rounded inset card for any segment carrying `card` (text, number, label). Hard cut in 0.6 s before the word it proves (never before its segment), held 2.5 s or to the segment end. No card, nothing drawn. Sits below the hook title's two lines and above the key word.",
       "properties": {
         "enabled": {
           "type": "boolean",
@@ -775,7 +775,7 @@
           "maxItems": 2,
           "default": [
             54,
-            300
+            440
           ]
         },
         "background": {

@@ -88,7 +88,7 @@ export const KeyWord: React.FC<{
   const inset = 54;
   const size = fitFontSize(text, spec.size ?? 132, width - 2 * inset, 1, 0.6);
   return (
-    <div style={centred(spec.centerY ?? 0.36, height, width, inset)}>
+    <div style={centred(spec.centerY ?? 0.4, height, width, inset)}>
       <span
         style={{
           fontFamily: resolveFontStack(look.family),
@@ -129,7 +129,7 @@ export const HookTitle: React.FC<{
     <div
       style={{
         position: "absolute",
-        top: spec.top ?? 230,
+        top: spec.top ?? 220,
         left: Math.round((width - maxWidth) / 2),
         width: maxWidth,
         textAlign: "center",
@@ -160,7 +160,7 @@ export const ProofCards: React.FC<{cards: ProofCard[] | undefined; spec: ProofCa
   const card = cardAt(cards, frame / fps);
   if (!card) return null;
   const cardWidth = Math.round(width * (spec.widthPct ?? 0.4));
-  const [x, y] = spec.inset ?? [54, 300];
+  const [x, y] = spec.inset ?? [54, 440];
   const family = resolveFontStack(spec.family ?? "archivo");
   const ink = spec.ink ?? "#111111";
   return (
