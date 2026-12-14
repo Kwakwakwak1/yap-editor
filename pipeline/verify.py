@@ -46,6 +46,30 @@ def planned_words(resolved: Dict[str, Any]) -> List[Dict[str, Any]]:
     return map_words_to_timeline(words_by_take, resolved.get("segments", []))
 
 
+def outside_typed_lines(
+    items: Sequence[Dict[str, Any]], resolved: Dict[str, Any], time_key: str,
+) -> List[Dict[str, Any]]:
+    """The words that do not fall inside a typed-line segment of the cut.
+
+    A segment with `text` shows that line instead of what was said over it
+    (assemble.build_captions), which is how a recipe render puts its script
+    over b-roll. There is no speech there to check, and whisper hallucinates
+    on footage nobody talks over, so both the planned and the heard words in
+    those spans are left out. A cut with no typed segments is unchanged.
+    """
+    spans = [
+        (float(seg.get("offset", 0.0)), float(seg.get("offset", 0.0)) + float(seg.get("duration", 0.0)))
+        for seg in resolved.get("segments", [])
+        if str(seg.get("text") or "").strip()
+    ]
+    if not spans:
+        return list(items)
+    return [
+        item for item in items
+        if not any(lo <= float(item.get(time_key, 0.0)) < hi for lo, hi in spans)
+    ]
+
+
 def find_backend() -> Optional[str]:
     for module_name, backend in (("mlx_whisper", "mlx"), ("faster_whisper", "faster"), ("whisper", "openai")):
         try:
@@ -59,8 +83,10 @@ def find_backend() -> Optional[str]:
 def run_join_check(cut: Path, resolved: Dict[str, Any], backend: str) -> Tuple[str, str]:
     if not find_backend():
         return "SKIPPED", "no transcription backend is installed"
-    planned = planned_words(resolved)
+    planned = outside_typed_lines(planned_words(resolved), resolved, "from")
     if not planned:
+        if any(str(seg.get("text") or "").strip() for seg in resolved.get("segments", [])):
+            return "SKIPPED", "nothing is planned outside typed lines over b-roll; there is no speech to check"
         return "SKIPPED", "resolved plan has no words files"
     with tempfile.TemporaryDirectory(prefix="verify-") as temp_dir:
         output_words = Path(temp_dir) / "output.words.json"
@@ -85,7 +111,7 @@ def run_join_check(cut: Path, resolved: Dict[str, Any], backend: str) -> Tuple[s
     # Checking the cut against the script would flag every ad-lib as edit
     # damage, which is the opposite of what this check is for.
     expected_tokens = [normalize_word(item["text"]) for item in planned if normalize_word(item["text"])]
-    actual_items = actual_data.get("words", [])
+    actual_items = outside_typed_lines(actual_data.get("words", []), resolved, "start")
     actual_tokens = [normalize_word(str(item.get("word", ""))) for item in actual_items if normalize_word(str(item.get("word", "")))]
     matcher = difflib.SequenceMatcher(a=expected_tokens, b=actual_tokens)
     dropped: List[str] = []

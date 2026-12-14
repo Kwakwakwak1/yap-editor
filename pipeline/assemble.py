@@ -500,6 +500,54 @@ def loudnorm_filter(
     return ":".join(parts)
 
 
+#: How close a recipe render's cut must land to its loudness target before
+#: assembly stops correcting it. Half of verify.py's +/-1.0, so a cut that
+#: passes here is not one measurement wobble away from failing there.
+LOUDNESS_TOLERANCE = 0.5
+LOUDNESS_PASSES = 3
+
+
+def loudness_enforced(plan: Dict[str, Any]) -> bool:
+    """Whether this cut is corrected onto its loudness target after assembly.
+
+    Only a style recipe render. Its segments are process b-roll -- tools,
+    machines, a quiet room -- whose loudness range the speech-tuned two-pass
+    loudnorm cannot bring to target. A talking-head cut keeps exactly the one
+    normalisation it has always had.
+    """
+    return bool(plan.get("recipe_render"))
+
+
+def enforce_loudness(cut, targets, measure, renormalize, keep,
+                     tolerance: float = LOUDNESS_TOLERANCE,
+                     passes: int = LOUDNESS_PASSES) -> float:
+    """Re-normalise `cut` until it measures within `tolerance` of target.
+
+    Each pass is one dynamic (single-pass) loudnorm of the cut as it now
+    stands, and is kept only if it lands closer to target than what it
+    replaces -- a pass that makes things worse is thrown away rather than
+    compounding. Bounded, so a file that will not converge costs a few seconds
+    and is then left for verify.py to judge. Returns the final integrated
+    loudness.
+
+    `measure(path)`, `renormalize(path) -> candidate` and `keep(candidate, path)`
+    are the ffmpeg-facing parts, injected so the decision is testable on a bare
+    interpreter.
+    """
+    target = float(targets[0])
+    current = float(measure(cut)["input_i"])
+    for _ in range(passes):
+        if abs(current - target) <= tolerance:
+            break
+        candidate = renormalize(cut)
+        measured = float(measure(candidate)["input_i"])
+        if abs(measured - target) >= abs(current - target):
+            break
+        keep(candidate, cut)
+        current = measured
+    return current
+
+
 def respell_from_script(
     plan: Dict[str, Any],
     resolved_segments: Sequence[Dict[str, Any]],
@@ -709,6 +757,24 @@ def main() -> int:
             ]
         loudness_command += ["-pix_fmt", "yuv420p", "-movflags", "+faststart", str(cut_path)]
         run_command(loudness_command)
+        if loudness_enforced(plan) and any(take_audio.values()):
+            corrected = work_dir / "loudness.mp4"
+
+            def renormalize(path: Path) -> Path:
+                run_command([
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(path),
+                    "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy",
+                    "-af", loudnorm_filter(target_i, target_tp, target_lra),
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    "-movflags", "+faststart", str(corrected),
+                ])
+                return corrected
+
+            final_i = enforce_loudness(
+                cut_path, (target_i, target_tp, target_lra),
+                lambda path: measure_loudness(path, target_i, target_tp, target_lra),
+                renormalize, lambda candidate, path: os.replace(candidate, path))
+            print(f"Recipe loudness: {final_i:.2f} LUFS (target {target_i:.2f})")
         final_duration = media_duration(cut_path)
 
         for segment in resolved_segments:
