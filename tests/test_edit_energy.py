@@ -103,6 +103,10 @@ class PlaceCutTest(unittest.TestCase):
         motion = envelope([], base=1.0)
         self.assertEqual(place_cut(motion, start=1.0, length=2.0, lo=0.0, hi=2.0), 1.0)
 
+    def test_a_barely_busier_moment_is_not_worth_a_move(self):
+        motion = envelope([(1.5, 2.2, 1.06)], base=1.0)
+        self.assertEqual(place_cut(motion, start=1.01, length=2.0, lo=0.0, hi=2.0), 1.01)
+
     def test_stays_inside_the_piece(self):
         motion = envelope([(0.0, 0.3, 20.0)], base=0.5)
         start = place_cut(motion, start=0.6, length=2.0, lo=0.4, hi=1.5)
