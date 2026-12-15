@@ -108,6 +108,50 @@ export function pushInScale(
   return 1 + (to - 1) * easeInOutSine(t);
 }
 
+/** A snap zoom on a key word, on the cut's clock (assemble's `punchIns`). */
+export interface PunchIn {
+  from: number;
+  to: number;
+}
+
+/** How far a punch-in zooms, and over how many frames it snaps in and eases out. */
+export const PUNCH_SCALE = 1.12;
+export const PUNCH_IN_FRAMES = 4;
+export const PUNCH_OUT_FRAMES = 10;
+
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+/**
+ * Footage scale for the edit-energy punch-in: 1.00 -> PUNCH_SCALE over
+ * PUNCH_IN_FRAMES (a snap), held, then eased back to 1 over the last
+ * PUNCH_OUT_FRAMES of its window. assemble decides when (key word, at most one
+ * per 3 s, never over a card or mid-word) and ends each with its shot.
+ */
+export function punchInScale(punchIns: PunchIn[] | undefined, time: number, fps: number): number {
+  const punch = activeCue(punchIns, time);
+  if (!punch) return 1;
+  const up = PUNCH_IN_FRAMES / fps;
+  const down = PUNCH_OUT_FRAMES / fps;
+  const reach = PUNCH_SCALE - 1;
+  const intoSnap = (time - punch.from) / up;
+  const untilEnd = (punch.to - time) / down;
+  const level = Math.min(easeOutCubic(Math.min(Math.max(intoSnap, 0), 1)), easeInOutSine(Math.min(Math.max(untilEnd, 0), 1)));
+  return 1 + reach * level;
+}
+
+/** The footage scale with any punch-in on top: it multiplies, so a punch
+ *  during a push-in still snaps by the same amount. */
+export function footageScaleWithPunch(
+  base: number,
+  punchIns: PunchIn[] | undefined,
+  time: number,
+  fps: number,
+): number {
+  return base * punchInScale(punchIns, time, fps);
+}
+
 export type VoiceLookName = "sans" | "serif";
 
 export interface VoiceLook {

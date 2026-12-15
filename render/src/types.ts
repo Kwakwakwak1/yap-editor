@@ -84,4 +84,6 @@ export type StyledReelProps = LandscapeProps & {
   keyWords?: import("./layers/voice").TimedText[];
   /** Voice style only: proof cards on the cut's clock. */
   cards?: import("./layers/voice").ProofCard[];
+  /** Voice style only: snap zooms on key words (edit energy). */
+  punchIns?: import("./layers/voice").PunchIn[];
 };

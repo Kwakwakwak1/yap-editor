@@ -33,6 +33,7 @@ from common import (
     write_json,
 )
 from grade import filter_string
+from edit_energy import energy_enabled, measure_motion, plan_energy, punch_ins, ramp_filter
 from align import align
 from script_spelling import correct_cues, plausible_respelling, respell
 
@@ -527,6 +528,7 @@ def bed_gain_db(voice_i: float, bed_i: Optional[float],
 def extract_voiceover_segment(
     source: Path, start: float, end: float, hold: float, voice: Path,
     duration: float, out: Path, work_dir: Path, video_filter: str, encoder: str,
+    ramp: Optional[Sequence[Sequence[float]]] = None,
 ) -> None:
     """One voiced segment: `duration` seconds of picture, his take on top.
 
@@ -535,6 +537,10 @@ def extract_voiceover_segment(
     shorter than the take -- held rather than slowed, so motion never looks
     wrong. The clip's own sound runs under the voice at `bed_gain_db`.
     Loudness is left to the recipe pass after the concat.
+
+    `ramp` (edit_energy.ramp_plan's knots) slows the picture into its reveal
+    and back. Only the picture: his voice is its own input, and the clip's
+    sound keeps its own speed under it.
     """
     window = max(0.0, float(end) - float(start))
     # Always pad a little past the window: `-t duration` trims, and a window a
@@ -564,6 +570,8 @@ def extract_voiceover_segment(
         gain = bed_gain_db(voice_i if voice_i is not None else float("nan"), bed_i)
 
     # One encode, like every other segment, so the voiced ones concat cleanly.
+    if ramp:
+        video_filter = f"{ramp_filter(ramp)},{video_filter}"
     video = f"[0:v]{video_filter},tpad=stop_mode=clone:stop_duration={pad:.3f}[vid]"
     voice_chain = "[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad[v]"
     if gain is None:
@@ -1194,6 +1202,21 @@ def main() -> int:
         if target is not None:
             print(f"Normalising mixed orientation to {target[0]}x{target[1]}")
 
+        energy = energy_enabled(plan)
+        if energy:
+            # Voice style: cuts on action, varied pace, ramps into reveals.
+            # Only voiced shots move, and never so far as to cut his words.
+            motion_cache: Dict[str, Any] = {}
+
+            def motion_of(take_id: str) -> Any:
+                if take_id not in motion_cache:
+                    motion_cache[take_id] = measure_motion(takes[take_id]["_path"])
+                return motion_cache[take_id]
+
+            segments, notes = plan_energy(segments, take_durations, motion_of)
+            for note in notes:
+                print(f"Edit energy: {note}")
+
         print(f"Assembling {slug}: {len(segments)} segment(s), {fps} fps, width {args.width}")
         for index, segment in enumerate(segments, start=1):
             take_id = str(segment["take"])
@@ -1222,7 +1245,8 @@ def main() -> int:
                     video_filter=",".join(part for part in (
                         segment_scale_filter(args.width, target), f"fps={fps}",
                         grade_filters, "format=yuv420p") if part),
-                    encoder=args.encoder)
+                    encoder=args.encoder,
+                    ramp=(segment.get("ramp") or {}).get("knots"))
                 resolved_segments.append({
                     **segment,
                     "padded_start": round(source_start, 3),
@@ -1342,6 +1366,11 @@ def main() -> int:
             # segment has one. The srt keeps everything he said.
             voice_extras = voice_proof_props(resolved_segments, plan.get("style"))
             cues = voice_extras.pop("captions")
+            if energy:
+                voice_extras["punchIns"] = punch_ins(
+                    resolved_segments, voice_extras["keyWords"], cues)
+                for punch in voice_extras["punchIns"]:
+                    print(f"Edit energy: punch-in {punch['from']:.3f}-{punch['to']:.3f}s")
             for line in voice_extras.pop("log"):
                 print(f"Voice text: {line}")
             _burned, spoken_cues = voiceover_captions(resolved_segments, max_words)

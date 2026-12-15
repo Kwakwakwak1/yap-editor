@@ -17,7 +17,7 @@ import {LowerThird} from "./layers/LowerThird";
 import {Scrim} from "./layers/Scrim";
 import {StepLabels} from "./layers/StepLabels";
 import {HookTitle, KeyWord, ProofCards} from "./layers/VoiceLayers";
-import {pushInScale} from "./layers/voice";
+import {footageScaleWithPunch, pushInScale} from "./layers/voice";
 import {footageScale, revealAt} from "./layers/reveal";
 import {originFor, scaleAt} from "./layers/zoom";
 import {transitionAt, transitionStyle} from "./transitions/presets";
@@ -72,9 +72,14 @@ export const StyledReel: React.FC<StyledReelProps> = (props) => {
         width={width}
         height={height}
         fit={fit}
-        scale={Math.max(
-          footageScale(scaleAt(style, props.segments, frame / fps), beat.scale, style),
-          pushInScale(props.segments, frame / fps, style.pushIn),
+        scale={footageScaleWithPunch(
+          Math.max(
+            footageScale(scaleAt(style, props.segments, frame / fps), beat.scale, style),
+            pushInScale(props.segments, frame / fps, style.pushIn),
+          ),
+          props.punchIns,
+          frame / fps,
+          fps,
         )}
         origin={originFor(style)}
         transition={transitionStyle(
